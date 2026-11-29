@@ -21,7 +21,7 @@ from jupyter_client.managerabc import KernelManagerABC
 from jupyter_core.utils import ensure_async
 from tornado import web
 from tornado.escape import json_decode, json_encode, url_escape, utf8
-from traitlets import DottedObjectName, Instance, Type, default
+from traitlets import Bool, DottedObjectName, Instance, Type, default
 
 from .._tz import UTC, utcnow
 from ..services.kernels.kernelmanager import (
@@ -29,7 +29,7 @@ from ..services.kernels.kernelmanager import (
     ServerKernelManager,
     emit_kernel_action_event,
 )
-from ..services.sessions.sessionmanager import SessionManager
+from ..services.sessions.sessionmanager import KernelName, ModelName, SessionManager
 from ..utils import url_path_join
 from .gateway_client import GatewayClient, gateway_request
 
@@ -355,9 +355,227 @@ class GatewayKernelSpecManager(KernelSpecManager):
 
 
 class GatewaySessionManager(SessionManager):
-    """A gateway session manager."""
+    """A gateway session manager.
+
+    By default, sessions are stored in the server's local session database while
+    their kernels live on the Gateway server.  When ``forward_to_gateway`` is
+    enabled, session CRUD operations are forwarded to the Gateway server's
+    sessions endpoint (``GatewayClient.sessions_endpoint``) and no local session
+    database is used.
+    """
 
     kernel_manager = Instance("jupyter_server.gateway.managers.GatewayMappingKernelManager")
+
+    forward_to_gateway = Bool(
+        False,
+        config=True,
+        help="""Forward session create, get, update, delete and list operations to the
+Gateway server's sessions endpoint (see ``GatewayClient.sessions_endpoint``) instead of
+storing sessions in the server's local session database.  When enabled, sessions live
+alongside their kernels on the Gateway server.  Kernels started by the Gateway for a
+session are created by the Gateway itself, so ``KERNEL_``-prefixed and
+``GatewayClient.allowed_envs`` environment variables are not conveyed to them.""",
+    )
+
+    @property
+    def sessions_url(self) -> str:
+        """The URL of the Gateway server's sessions endpoint."""
+        gateway_client = GatewayClient.instance()
+        return url_path_join(gateway_client.url or "", gateway_client.sessions_endpoint or "")
+
+    def _session_url(self, session_id: str) -> str:
+        return url_path_join(self.sessions_url, url_escape(str(session_id)))
+
+    @staticmethod
+    def _normalize_session_model(model: dict[str, Any]) -> dict[str, Any]:
+        """Convert a Gateway session model into the jupyter_server session model.
+
+        Jupyter Kernel Gateway and Enterprise Gateway return a legacy model of the
+        form ``{"id", "notebook": {"path"}, "kernel"}``, whereas jupyter_server
+        uses top-level ``path``, ``name`` and ``type`` fields (and still provides
+        the deprecated ``notebook`` field for notebook sessions).
+        """
+        notebook = model.get("notebook") or {}
+        path = model.get("path", notebook.get("path"))
+        name = model.get("name", notebook.get("name"))
+        # A model with only the legacy ``notebook`` field describes a notebook session.
+        session_type = model.get("type", "notebook" if "notebook" in model else None)
+        normalized = {
+            "id": model["id"],
+            "path": path,
+            "name": name,
+            "type": session_type,
+            "kernel": model.get("kernel"),
+        }
+        if session_type == "notebook":
+            # Provide the deprecated API.
+            normalized["notebook"] = {"path": path, "name": name}
+        return normalized
+
+    async def _register_kernel(self, model: dict[str, Any]) -> dict[str, Any]:
+        """Ensure the session's kernel is known to the kernel manager.
+
+        Kernels started by the Gateway on behalf of a session (or by a previous
+        server instance) are not yet tracked locally; track them so that kernel
+        requests and websocket connections for the session are routed to the Gateway.
+        """
+        kernel_id = (model.get("kernel") or {}).get("id")
+        if kernel_id and kernel_id not in self.kernel_manager:
+            await self.kernel_manager.start_kernel(kernel_id=kernel_id)
+        return model
+
+    async def _fetch_sessions(self) -> list[dict[str, Any]]:
+        """Return the normalized list of sessions from the Gateway server."""
+        self.log.debug("Request list sessions: %s", self.sessions_url)
+        response = await gateway_request(self.sessions_url, method="GET")
+        return [self._normalize_session_model(model) for model in json_decode(response.body)]
+
+    @staticmethod
+    def _session_matches(model: dict[str, Any], **kwargs: Any) -> bool:
+        values = {
+            "session_id": model["id"],
+            "path": model["path"],
+            "name": model["name"],
+            "type": model["type"],
+            "kernel_id": (model.get("kernel") or {}).get("id"),
+        }
+        return all(values[column] == value for column, value in kwargs.items())
+
+    async def session_exists(self, path):
+        """Check to see if the session of a given name exists"""
+        if not self.forward_to_gateway:
+            return await super().session_exists(path)
+        sessions = await self._fetch_sessions()
+        return any(self._session_matches(model, path=path) for model in sessions)
+
+    async def create_session(
+        self,
+        path: str | None = None,
+        name: ModelName | None = None,
+        type: str | None = None,
+        kernel_name: KernelName | None = None,
+        kernel_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Creates a session and returns its model.
+
+        When ``forward_to_gateway`` is enabled, the session (and its kernel) is
+        created on the Gateway server.
+        """
+        if not self.forward_to_gateway:
+            return await super().create_session(
+                path=path, name=name, type=type, kernel_name=kernel_name, kernel_id=kernel_id
+            )
+        kernel: dict[str, str] = {}
+        if kernel_id is not None:
+            kernel["id"] = kernel_id
+        if kernel_name is not None:
+            kernel["name"] = kernel_name
+        json_body = json_encode({"path": path, "name": name, "type": type, "kernel": kernel})
+        self.log.debug("Request create session: %s", self.sessions_url)
+        response = await gateway_request(
+            self.sessions_url,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+            body=json_body,
+        )
+        model = self._normalize_session_model(json_decode(response.body))
+        self.log.info("GatewaySessionManager created session: %s", model["id"])
+        return await self._register_kernel(model)
+
+    async def get_session(self, **kwargs):
+        """Returns the model for a particular session.
+
+        When ``forward_to_gateway`` is enabled, the session is retrieved from the
+        Gateway server.
+        """
+        if not self.forward_to_gateway:
+            return await super().get_session(**kwargs)
+        if not kwargs:
+            msg = "must specify a column to query"
+            raise TypeError(msg)
+        for column in kwargs:
+            if column not in self._columns:
+                msg = f"No such column: {column}"
+                raise TypeError(msg)
+
+        model = None
+        if list(kwargs) == ["session_id"]:
+            session_url = self._session_url(kwargs["session_id"])
+            self.log.debug("Request session at: %s", session_url)
+            try:
+                response = await gateway_request(session_url, method="GET")
+            except web.HTTPError as error:
+                if error.status_code != 500:
+                    raise
+                # Jupyter Kernel Gateway (<= 3.0.1) and Enterprise Gateway respond with a 500
+                # here because the jupyter_server handler they reuse awaits their synchronous
+                # get_session().  Fall back to looking the session up in the list of sessions.
+                self.log.debug("Request session failed, looking it up in the list of sessions.")
+            else:
+                model = self._normalize_session_model(json_decode(response.body))
+        if model is None:
+            # The Gateway can only look up sessions by id, so filter the list instead.
+            matches = [
+                m for m in await self._fetch_sessions() if self._session_matches(m, **kwargs)
+            ]
+            if not matches:
+                q = [f"{key}={value!r}" for key, value in kwargs.items()]
+                raise web.HTTPError(404, "Session not found: %s" % (", ".join(q)))
+            model = matches[0]
+        return await self._register_kernel(model)
+
+    async def update_session(self, session_id, **kwargs):
+        """Updates the values of the session with the given session_id.
+
+        When ``forward_to_gateway`` is enabled, the update is sent to the Gateway server.
+        """
+        if not self.forward_to_gateway:
+            return await super().update_session(session_id, **kwargs)
+        if not kwargs:
+            # no changes, but still ensure the session exists
+            await self.get_session(session_id=session_id)
+            return
+        body: dict[str, Any] = {}
+        for column, value in kwargs.items():
+            if column not in self._columns:
+                raise TypeError("No such column: %r" % column)
+            if column == "kernel_id":
+                body["kernel"] = {"id": value}
+            elif column != "session_id":
+                body[column] = value
+        self.log.debug("Request update session at: %s", self._session_url(session_id))
+        await gateway_request(
+            self._session_url(session_id),
+            method="PATCH",
+            headers={"Content-Type": "application/json"},
+            body=json_encode(body),
+        )
+
+    async def list_sessions(self):
+        """Returns a list of session models.
+
+        When ``forward_to_gateway`` is enabled, the sessions are retrieved from the
+        Gateway server.
+        """
+        if not self.forward_to_gateway:
+            return await super().list_sessions()
+        return [await self._register_kernel(model) for model in await self._fetch_sessions()]
+
+    async def delete_session(self, session_id):
+        """Deletes the session with the given session_id.
+
+        When ``forward_to_gateway`` is enabled, the session is deleted on the Gateway
+        server, which also shuts down the session's kernel.
+        """
+        if not self.forward_to_gateway:
+            return await super().delete_session(session_id)
+        session = await self.get_session(session_id=session_id)
+        self.log.debug("Request delete session at: %s", self._session_url(session_id))
+        await gateway_request(self._session_url(session_id), method="DELETE")
+        kernel_id = (session.get("kernel") or {}).get("id")
+        if kernel_id:
+            # The Gateway shut down the kernel along with the session; stop tracking it.
+            self.kernel_manager.remove_kernel(kernel_id)
 
     async def kernel_culled(self, kernel_id: str) -> bool:  # typing: ignore
         """Checks if the kernel is still considered alive and returns true if it's not found."""
