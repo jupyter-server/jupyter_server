@@ -306,7 +306,8 @@ class MappingKernelManager(MultiKernelManager):
             if not isinstance(ready, asyncio.Future):
                 ready = asyncio.wrap_future(ready)
             try:
-                await ready
+                # Shutdown cancels this task; without the shield that would cancel km.ready for every other awaiter.
+                await asyncio.shield(ready)
             except Exception:
                 self.log.exception("Error waiting for kernel manager ready")
                 return
