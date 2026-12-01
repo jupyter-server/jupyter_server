@@ -306,7 +306,14 @@ class MappingKernelManager(MultiKernelManager):
             if not isinstance(ready, asyncio.Future):
                 ready = asyncio.wrap_future(ready)
             try:
-                await ready
+                # Shutting down a pending kernel cancels this task. Cancelling
+                # a task also cancels the future it is awaiting, but ``ready``
+                # is the kernel manager's own state. A start that later succeeds
+                # must still be able to resolve it, and every other awaiter
+                # (for example a channels handler) must see that result.
+                # Shield the future so only this waiter is cancelled.
+                # https://github.com/jupyter-server/jupyter_server/issues/1743
+                await asyncio.shield(ready)
             except Exception:
                 self.log.exception("Error waiting for kernel manager ready")
                 return
