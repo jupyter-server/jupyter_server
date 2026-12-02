@@ -28,6 +28,7 @@ from jupyter_server.gateway.managers import (
     ChannelQueue,
     GatewayClient,
     GatewayKernelManager,
+    GatewayManagedSessionManager,
     GatewaySessionManager,
 )
 from jupyter_server.services.kernels.websocket import KernelWebsocketHandler
@@ -103,7 +104,7 @@ async def mock_gateway_request(url, **kwargs):
 
     endpoint = str(url)
 
-    # Session requests (only issued when GatewaySessionManager.forward_to_gateway is enabled)
+    # Session requests (only issued by GatewayManagedSessionManager)
     if "/api/sessions" in endpoint:
         return await mock_gateway_session_request(request, endpoint, method, kwargs.get("body"))
 
@@ -720,16 +721,16 @@ async def test_gateway_shutdown(init_gateway, jp_serverapp, jp_fetch, missing_ke
 
 
 def test_gateway_session_forwarding_cli_options(jp_configurable_serverapp):
+    managed_session_manager = "jupyter_server.gateway.managers.GatewayManagedSessionManager"
     GatewayClient.clear_instance()
     app = jp_configurable_serverapp(
         argv=[
             "--gateway-url=" + mock_gateway_url,
-            "--GatewaySessionManager.forward_to_gateway=True",
+            "--ServerApp.session_manager_class=" + managed_session_manager,
             "--GatewayClient.sessions_endpoint=/custom/sessions",
         ]
     )
-    assert app.session_manager.__class__.__name__ == "GatewaySessionManager"
-    assert app.session_manager.forward_to_gateway is True
+    assert isinstance(app.session_manager, GatewayManagedSessionManager)
     assert app.session_manager.sessions_url == mock_gateway_url + "/custom/sessions"
     GatewayClient.clear_instance()
 
@@ -737,7 +738,7 @@ def test_gateway_session_forwarding_cli_options(jp_configurable_serverapp):
 async def test_gateway_session_forwarding_default_off(init_gateway, jp_serverapp, jp_fetch):
     # By default, sessions are kept in the server's session database and the
     # gateway's sessions endpoint is never used.
-    assert jp_serverapp.session_manager.forward_to_gateway is False
+    assert type(jp_serverapp.session_manager) is GatewaySessionManager
     gateway_session_requests.clear()
 
     session_id, kernel_id = await create_session(jp_fetch, "kspec_foo")
@@ -752,11 +753,21 @@ async def test_gateway_session_forwarding_default_off(init_gateway, jp_serverapp
 
 @pytest.fixture
 def forward_sessions(init_gateway, jp_serverapp):
-    """Enable session forwarding and reset the mocked gateway's session state."""
-    jp_serverapp.session_manager.forward_to_gateway = True
+    """Use GatewayManagedSessionManager and reset the mocked gateway's session state."""
+    default_manager = jp_serverapp.session_manager
+    manager = GatewayManagedSessionManager(
+        parent=jp_serverapp,
+        log=jp_serverapp.log,
+        kernel_manager=jp_serverapp.kernel_manager,
+        contents_manager=jp_serverapp.contents_manager,
+    )
+    jp_serverapp.session_manager = manager
+    jp_serverapp.web_app.settings["session_manager"] = manager
     running_sessions.clear()
     gateway_session_requests.clear()
-    yield jp_serverapp.session_manager
+    yield manager
+    jp_serverapp.session_manager = default_manager
+    jp_serverapp.web_app.settings["session_manager"] = default_manager
     gateway_session_model["legacy"] = True
     gateway_session_model.pop("get_fails", None)
     for row in running_sessions.values():
@@ -975,7 +986,7 @@ async def test_gateway_session_forwarding_tracks_unknown_kernels(
     ],
 )
 def test_gateway_session_model_normalization(gateway_model, expected):
-    assert GatewaySessionManager._normalize_session_model(gateway_model) == expected
+    assert GatewayManagedSessionManager._normalize_session_model(gateway_model) == expected
 
 
 @patch("websocket.create_connection", mock_websocket_create_connection(recv_side_effect=Exception))

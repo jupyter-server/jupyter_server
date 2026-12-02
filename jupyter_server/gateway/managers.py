@@ -21,7 +21,7 @@ from jupyter_client.managerabc import KernelManagerABC
 from jupyter_core.utils import ensure_async
 from tornado import web
 from tornado.escape import json_decode, json_encode, url_escape, utf8
-from traitlets import Bool, DottedObjectName, Instance, Type, default
+from traitlets import DottedObjectName, Instance, Type, default
 
 from .._tz import UTC, utcnow
 from ..services.kernels.kernelmanager import (
@@ -355,27 +355,43 @@ class GatewayKernelSpecManager(KernelSpecManager):
 
 
 class GatewaySessionManager(SessionManager):
-    """A gateway session manager.
-
-    By default, sessions are stored in the server's local session database while
-    their kernels live on the Gateway server.  When ``forward_to_gateway`` is
-    enabled, session CRUD operations are forwarded to the Gateway server's
-    sessions endpoint (``GatewayClient.sessions_endpoint``) and no local session
-    database is used.
-    """
+    """A gateway session manager."""
 
     kernel_manager = Instance("jupyter_server.gateway.managers.GatewayMappingKernelManager")
 
-    forward_to_gateway = Bool(
-        False,
-        config=True,
-        help="""Forward session create, get, update, delete and list operations to the
-Gateway server's sessions endpoint (see ``GatewayClient.sessions_endpoint``) instead of
-storing sessions in the server's local session database.  When enabled, sessions live
-alongside their kernels on the Gateway server.  Kernels started by the Gateway for a
-session are created by the Gateway itself, so ``KERNEL_``-prefixed and
-``GatewayClient.allowed_envs`` environment variables are not conveyed to them.""",
-    )
+    async def kernel_culled(self, kernel_id: str) -> bool:  # typing: ignore
+        """Checks if the kernel is still considered alive and returns true if it's not found."""
+        km: GatewayKernelManager | None = None
+        try:
+            # Since we keep the models up-to-date via client polling, use that state to determine
+            # if this kernel no longer exists on the gateway server rather than perform a redundant
+            # fetch operation - especially since this is called at approximately the same interval.
+            # This has the effect of reducing GET /api/kernels requests against the gateway server
+            # by 50%!
+            # Note that should the redundant polling be consolidated, or replaced with an event-based
+            # notification model, this will need to be revisited.
+            km = self.kernel_manager.get_kernel(kernel_id)
+        except Exception:
+            # Let exceptions here reflect culled kernel
+            pass
+        return km is None
+
+
+class GatewayManagedSessionManager(GatewaySessionManager):
+    """A gateway session manager that keeps sessions on the Gateway server.
+
+    Session create, get, update, delete and list operations are forwarded to the
+    Gateway server's sessions endpoint (``GatewayClient.sessions_endpoint``) and no
+    local session database is used.  Kernels the Gateway starts for a session are
+    created by the Gateway itself, so ``KERNEL_``-prefixed and
+    ``GatewayClient.allowed_envs`` environment variables are not conveyed to them.
+
+    Enable it with::
+
+        c.ServerApp.session_manager_class = (
+            "jupyter_server.gateway.managers.GatewayManagedSessionManager"
+        )
+    """
 
     @property
     def sessions_url(self) -> str:
@@ -443,8 +459,6 @@ session are created by the Gateway itself, so ``KERNEL_``-prefixed and
 
     async def session_exists(self, path):
         """Check to see if the session of a given name exists"""
-        if not self.forward_to_gateway:
-            return await super().session_exists(path)
         sessions = await self._fetch_sessions()
         return any(self._session_matches(model, path=path) for model in sessions)
 
@@ -458,13 +472,8 @@ session are created by the Gateway itself, so ``KERNEL_``-prefixed and
     ) -> dict[str, Any]:
         """Creates a session and returns its model.
 
-        When ``forward_to_gateway`` is enabled, the session (and its kernel) is
-        created on the Gateway server.
+        The session (and its kernel) is created on the Gateway server.
         """
-        if not self.forward_to_gateway:
-            return await super().create_session(
-                path=path, name=name, type=type, kernel_name=kernel_name, kernel_id=kernel_id
-            )
         kernel: dict[str, str] = {}
         if kernel_id is not None:
             kernel["id"] = kernel_id
@@ -485,11 +494,8 @@ session are created by the Gateway itself, so ``KERNEL_``-prefixed and
     async def get_session(self, **kwargs):
         """Returns the model for a particular session.
 
-        When ``forward_to_gateway`` is enabled, the session is retrieved from the
-        Gateway server.
+        The session is retrieved from the Gateway server.
         """
-        if not self.forward_to_gateway:
-            return await super().get_session(**kwargs)
         if not kwargs:
             msg = "must specify a column to query"
             raise TypeError(msg)
@@ -527,10 +533,8 @@ session are created by the Gateway itself, so ``KERNEL_``-prefixed and
     async def update_session(self, session_id, **kwargs):
         """Updates the values of the session with the given session_id.
 
-        When ``forward_to_gateway`` is enabled, the update is sent to the Gateway server.
+        The update is sent to the Gateway server.
         """
-        if not self.forward_to_gateway:
-            return await super().update_session(session_id, **kwargs)
         if not kwargs:
             # no changes, but still ensure the session exists
             await self.get_session(session_id=session_id)
@@ -554,21 +558,16 @@ session are created by the Gateway itself, so ``KERNEL_``-prefixed and
     async def list_sessions(self):
         """Returns a list of session models.
 
-        When ``forward_to_gateway`` is enabled, the sessions are retrieved from the
-        Gateway server.
+        The sessions are retrieved from the Gateway server.
         """
-        if not self.forward_to_gateway:
-            return await super().list_sessions()
         return [await self._register_kernel(model) for model in await self._fetch_sessions()]
 
     async def delete_session(self, session_id):
         """Deletes the session with the given session_id.
 
-        When ``forward_to_gateway`` is enabled, the session is deleted on the Gateway
-        server, which also shuts down the session's kernel.
+        The session is deleted on the Gateway server, which also shuts down the
+        session's kernel.
         """
-        if not self.forward_to_gateway:
-            return await super().delete_session(session_id)
         session = await self.get_session(session_id=session_id)
         self.log.debug("Request delete session at: %s", self._session_url(session_id))
         await gateway_request(self._session_url(session_id), method="DELETE")
@@ -576,23 +575,6 @@ session are created by the Gateway itself, so ``KERNEL_``-prefixed and
         if kernel_id:
             # The Gateway shut down the kernel along with the session; stop tracking it.
             self.kernel_manager.remove_kernel(kernel_id)
-
-    async def kernel_culled(self, kernel_id: str) -> bool:  # typing: ignore
-        """Checks if the kernel is still considered alive and returns true if it's not found."""
-        km: GatewayKernelManager | None = None
-        try:
-            # Since we keep the models up-to-date via client polling, use that state to determine
-            # if this kernel no longer exists on the gateway server rather than perform a redundant
-            # fetch operation - especially since this is called at approximately the same interval.
-            # This has the effect of reducing GET /api/kernels requests against the gateway server
-            # by 50%!
-            # Note that should the redundant polling be consolidated, or replaced with an event-based
-            # notification model, this will need to be revisited.
-            km = self.kernel_manager.get_kernel(kernel_id)
-        except Exception:
-            # Let exceptions here reflect culled kernel
-            pass
-        return km is None
 
 
 class GatewayKernelManager(ServerKernelManager):

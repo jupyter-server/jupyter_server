@@ -199,8 +199,8 @@ will correspond to the value of the Gateway url with 'ws' in place of 'http'.  (
     sessions_endpoint = Unicode(
         default_value=sessions_endpoint_default_value,
         config=True,
-        help="""The gateway API endpoint for accessing session resources.  Only used when
-GatewaySessionManager.forward_to_gateway is enabled (JUPYTER_GATEWAY_SESSIONS_ENDPOINT env var)""",
+        help="""The gateway API endpoint for accessing session resources.  Only used by
+GatewayManagedSessionManager (JUPYTER_GATEWAY_SESSIONS_ENDPOINT env var)""",
     )
 
     @default("sessions_endpoint")
