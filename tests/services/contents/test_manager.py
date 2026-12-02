@@ -1,6 +1,7 @@
 import math
 import os
 import shutil
+import stat
 import sys
 import time
 from itertools import combinations
@@ -14,6 +15,7 @@ from nbformat.sign import NotebookNotary
 from tornado.web import HTTPError
 from traitlets import TraitError
 
+from jupyter_server.services.contents import fileio
 from jupyter_server.services.contents.filemanager import (
     AsyncFileContentsManager,
     FileContentsManager,
@@ -485,6 +487,145 @@ async def test_escape_root(jp_file_contents_manager_class, tmp_path):
             )
         )
     assert expected_http_error(e, 404)
+
+
+TEXT_MODEL = {"type": "file", "format": "text", "content": "saved"}
+
+requires_nofollow = pytest.mark.skipif(
+    not fileio.NOFOLLOW_SUPPORTED, reason="needs O_NOFOLLOW and dir_fd support"
+)
+
+
+def _make_links(tmp_path):
+    """root/link.txt -> outside/a.txt and root/folder -> outside, as in #1742."""
+    root = tmp_path / "root"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "a.txt").write_text("outside")
+    os.symlink(os.path.join("..", "outside", "a.txt"), root / "link.txt")
+    os.symlink(os.path.join("..", "outside"), root / "folder")
+    return root, outside
+
+
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="symlinks need privileges on Windows")
+async def test_save_follows_symlinks_by_default(jp_file_contents_manager_class, tmp_path):
+    root, outside = _make_links(tmp_path)
+    cm = jp_file_contents_manager_class(root_dir=str(root))
+    await ensure_async(cm.save(dict(TEXT_MODEL), "link.txt"))
+    await ensure_async(cm.save(dict(TEXT_MODEL), "folder/b.txt"))
+    assert sorted(os.listdir(outside)) == ["a.txt", "b.txt"]
+    assert (outside / "a.txt").read_text() == "saved"
+
+
+@requires_nofollow
+@pytest.mark.parametrize("use_atomic_writing", [True, False])
+@pytest.mark.parametrize(
+    "path,model",
+    [
+        ("link.txt", TEXT_MODEL),
+        ("folder/b.txt", TEXT_MODEL),
+        ("folder/a.txt", TEXT_MODEL),
+        ("folder/sub/c.txt", TEXT_MODEL),
+        ("folder/nb.ipynb", {"type": "notebook", "content": nbformat.new_notebook()}),
+        ("folder/new", {"type": "directory"}),
+        ("folder", {"type": "directory"}),
+    ],
+)
+async def test_save_no_follow_symlinks_refuses_links(
+    jp_file_contents_manager_class, tmp_path, use_atomic_writing, path, model
+):
+    root, outside = _make_links(tmp_path)
+    cm = jp_file_contents_manager_class(
+        root_dir=str(root), follow_symlinks=False, use_atomic_writing=use_atomic_writing
+    )
+    with pytest.raises(HTTPError) as e:
+        await ensure_async(cm.save(dict(model), path))
+    assert expected_http_error(e, 400)
+    assert "symbolic link" in e.value.log_message
+    assert sorted(os.listdir(outside)) == ["a.txt"]
+    assert (outside / "a.txt").read_text() == "outside"
+
+
+@requires_nofollow
+@pytest.mark.parametrize("use_atomic_writing", [True, False])
+async def test_save_no_follow_symlinks_saves_regular_paths(
+    jp_file_contents_manager_class, tmp_path, use_atomic_writing
+):
+    root, _ = _make_links(tmp_path)
+    cm = jp_file_contents_manager_class(
+        root_dir=str(root), follow_symlinks=False, use_atomic_writing=use_atomic_writing
+    )
+    await ensure_async(cm.save({"type": "directory"}, "sub"))
+    await ensure_async(cm.save({"type": "directory"}, "sub"))
+    await ensure_async(cm.save({"type": "directory"}, "sub/deeper"))
+    model = await ensure_async(cm.save(dict(TEXT_MODEL), "sub/deeper/a.txt"))
+    assert model["path"] == "sub/deeper/a.txt"
+    (root / "sub" / "deeper" / "a.txt").chmod(0o640)
+    await ensure_async(cm.save({**TEXT_MODEL, "content": "again"}, "sub/deeper/a.txt"))
+    target = root / "sub" / "deeper" / "a.txt"
+    assert target.read_text() == "again"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    assert sorted(os.listdir(root / "sub" / "deeper")) == ["a.txt"]
+
+    nb = nbformat.new_notebook()
+    nb.cells.append(nbformat.new_code_cell("1 + 1"))
+    await ensure_async(cm.save({"type": "notebook", "content": nb}, "sub/nb.ipynb"))
+    saved = await ensure_async(cm.get("sub/nb.ipynb"))
+    assert saved["content"]["cells"][0]["source"] == "1 + 1"
+
+    with pytest.raises(HTTPError) as e:
+        await ensure_async(cm.save({"type": "directory"}, "sub/deeper/a.txt"))
+    assert expected_http_error(e, 400)
+
+
+@requires_nofollow
+def test_nofollow_writing_refuses_link_created_after_check(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    check = fileio._raise_if_link
+
+    def check_then_link(name, dir_fd):
+        result = check(name, dir_fd)
+        if name == "late.txt":
+            # A link that appears between the check and the write
+            os.symlink(str(outside / "late.txt"), root / "late.txt")
+        return result
+
+    monkeypatch.setattr(fileio, "_raise_if_link", check_then_link)
+    with (
+        pytest.raises(fileio.SymlinkInPathError),
+        fileio.nofollow_writing(str(root), str(root / "late.txt")) as f,
+    ):
+        f.write("saved")
+    assert os.listdir(outside) == []
+
+
+@requires_nofollow
+def test_nofollow_writing_restores_contents_on_error(tmp_path):
+    (tmp_path / "a.txt").write_text("old")
+    with (
+        pytest.raises(RuntimeError),
+        fileio.nofollow_writing(str(tmp_path), str(tmp_path / "a.txt")) as f,
+    ):
+        f.write("partial")
+        raise RuntimeError("write failed")
+    assert (tmp_path / "a.txt").read_text() == "old"
+    assert os.listdir(tmp_path) == ["a.txt"]
+
+
+async def test_save_no_follow_symlinks_unsupported_platform(
+    jp_file_contents_manager_class, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(fileio, "NOFOLLOW_SUPPORTED", False)
+    cm = jp_file_contents_manager_class(root_dir=str(tmp_path), follow_symlinks=False)
+    for model, path in [(dict(TEXT_MODEL), "a.txt"), ({"type": "directory"}, "sub")]:
+        with pytest.raises(HTTPError) as e:
+            await ensure_async(cm.save(model, path))
+        assert expected_http_error(e, 501)
+    assert os.listdir(tmp_path) == []
 
 
 async def test_new_untitled(jp_contents_manager):
