@@ -240,40 +240,45 @@ but require the following methods to be implemented.
 No-op example
 ~~~~~~~~~~~~~
 
-Here is an example of a no-op checkpoints object - note the mixin
-comes first. The docstrings indicate what each method should do or
-return for a more complete implementation.
+This no-op checkpoints object returns a placeholder model when creating a
+checkpoint. It stores no snapshots, so restoring a checkpoint returns an HTTP
+404 error. The mixin comes first to provide the create and restore methods.
 
 .. code-block:: python
 
-    class NoOpCheckpoints(GenericCheckpointsMixin, Checkpoints):
-        """requires the following methods:"""
+    from datetime import datetime, timezone
 
+    from tornado.web import HTTPError
+
+    from jupyter_server.services.contents.checkpoints import (
+        Checkpoints,
+        GenericCheckpointsMixin,
+    )
+
+
+    class NoOpCheckpoints(GenericCheckpointsMixin, Checkpoints):
         def create_file_checkpoint(self, content, format, path):
-            """-> checkpoint model"""
+            return {"id": "noop", "last_modified": datetime.now(timezone.utc)}
 
         def create_notebook_checkpoint(self, nb, path):
-            """-> checkpoint model"""
+            return {"id": "noop", "last_modified": datetime.now(timezone.utc)}
 
         def get_file_checkpoint(self, checkpoint_id, path):
-            """-> {'type': 'file', 'content': <str>, 'format': {'text', 'base64'}}"""
+            raise HTTPError(404)
 
         def get_notebook_checkpoint(self, checkpoint_id, path):
-            """-> {'type': 'notebook', 'content': <output of nbformat.read>}"""
+            raise HTTPError(404)
 
         def delete_checkpoint(self, checkpoint_id, path):
-            """deletes a checkpoint for a file"""
+            pass
 
         def list_checkpoints(self, path):
-            """returns a list of checkpoint models for a given file,
-            default just does one per file
-            """
             return []
 
         def rename_checkpoint(self, checkpoint_id, old_path, new_path):
-            """renames checkpoint from old path to new path"""
+            pass
 
-See ``GenericFileCheckpoints`` in :mod:`notebook.services.contents.filecheckpoints`
+See :class:`~jupyter_server.services.contents.filecheckpoints.GenericFileCheckpoints`
 for a more complete example.
 
 Testing
