@@ -119,6 +119,7 @@ class ContentsHandler(ContentsAPIHandler):
         self.write(message)
         await self.finish()
 
+    @web.authenticated
     async def head(self, path=""):  # type: ignore[override]
         """Return the headers for a file or directory without a response body."""
         await ensure_async(self.get(path))
