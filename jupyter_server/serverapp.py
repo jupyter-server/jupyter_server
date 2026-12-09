@@ -65,6 +65,7 @@ from traitlets import (
     Instance,
     Integer,
     List,
+    Set,
     TraitError,
     Type,
     Unicode,
@@ -1931,6 +1932,25 @@ class ServerApp(JupyterApp):
         ),
     )
 
+    jpserver_extensions_allow_list = List(
+        Unicode(),
+        default_value=None,
+        allow_none=True,
+        config=True,
+        help=_i18n(
+            """List of Python module names of the server extensions allowed to load.
+
+            If set, server extensions that are not in this list are not loaded, even
+            if `jpserver_extensions` or a configuration file enables them. Listing an
+            extension does not enable it. The extension that started the server
+            (for example `jupyterlab` when running `jupyter lab`), and the extensions
+            it enables itself, are always allowed.
+
+            If None (the default), all enabled server extensions are loaded.
+            """
+        ),
+    )
+
     reraise_server_extension_failures = Bool(
         False,
         config=True,
@@ -2072,6 +2092,9 @@ class ServerApp(JupyterApp):
         allow_none=True,
         klass="jupyter_server.extension.application.ExtensionApp",
     )
+
+    # Extensions passed to the ServerApp by the extension that started it
+    _starter_jpserver_extensions = Set(Unicode())
 
     @property
     def starter_app(self) -> t.Any:
@@ -2595,8 +2618,28 @@ class ServerApp(JupyterApp):
         """
         # Create an instance of the ExtensionManager.
         self.extension_manager = ExtensionManager(log=self.log, serverapp=self)
-        self.extension_manager.from_jpserver_extensions(self.jpserver_extensions)
+        self.extension_manager.from_jpserver_extensions(self._allowed_jpserver_extensions())
         self.extension_manager.link_all_extensions()
+
+    def _allowed_jpserver_extensions(self) -> dict[str, bool]:
+        """Return `jpserver_extensions` with the extensions that are not in
+        `jpserver_extensions_allow_list` disabled.
+        """
+        allow_list: list[str] | None = self.jpserver_extensions_allow_list
+        if allow_list is None:
+            return self.jpserver_extensions
+        allowed = set(allow_list) | self._starter_jpserver_extensions
+        extensions = {}
+        for name, enabled in self.jpserver_extensions.items():
+            if enabled and name not in allowed:
+                self.log.info(
+                    "%s | extension is not in ServerApp.jpserver_extensions_allow_list, "
+                    "it will not be loaded.",
+                    name,
+                )
+                enabled = False
+            extensions[name] = enabled
+        return extensions
 
     def load_server_extensions(self) -> None:
         """Load any extensions specified by config.
@@ -2865,6 +2908,9 @@ class ServerApp(JupyterApp):
         # preserve jpserver_extensions, which may have been set by starter_extension
         # don't let config clobber this value
         jpserver_extensions = self.jpserver_extensions.copy()
+        # the starter extension is always allowed by jpserver_extensions_allow_list
+        if starter_extension:
+            self._starter_jpserver_extensions = set(jpserver_extensions)
         super().initialize(argv=argv)
         self.jpserver_extensions.update(jpserver_extensions)
         if self._dispatching:

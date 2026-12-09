@@ -91,3 +91,14 @@ Extensions can also be enabled manually from the Jupyter Server entrypoint using
 .. code-block:: console
 
     > jupyter server --ServerApp.jpserver_extensions="myextension=True"
+
+Loading only selected extensions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To make sure that only some extensions are loaded, whatever else is installed and enabled, list them in the ``jpserver_extensions_allow_list`` trait:
+
+.. code-block:: python
+
+    c.ServerApp.jpserver_extensions_allow_list = ["myextension"]
+
+Extensions that are not in the list are not loaded, even if they are enabled. Listing an extension does not enable it. The extension that launched the server, for example ``jupyterlab`` when running ``jupyter lab``, and the extensions it enables itself, are always allowed.
