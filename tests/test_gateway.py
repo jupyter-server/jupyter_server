@@ -24,7 +24,13 @@ from traitlets.config import Config
 
 from jupyter_server.gateway.connections import GatewayWebSocketConnection
 from jupyter_server.gateway.gateway_client import GatewayTokenRenewerBase, NoOpTokenRenewer
-from jupyter_server.gateway.managers import ChannelQueue, GatewayClient, GatewayKernelManager
+from jupyter_server.gateway.managers import (
+    ChannelQueue,
+    GatewayClient,
+    GatewayKernelManager,
+    GatewayManagedSessionManager,
+    GatewaySessionManager,
+)
 from jupyter_server.services.kernels.websocket import KernelWebsocketHandler
 
 from .utils import expected_http_error, http_request
@@ -97,6 +103,10 @@ async def mock_gateway_request(url, **kwargs):
     request = HTTPRequest(url=url, **kwargs)
 
     endpoint = str(url)
+
+    # Session requests (only issued by GatewayManagedSessionManager)
+    if "/api/sessions" in endpoint:
+        return await mock_gateway_session_request(request, endpoint, method, kwargs.get("body"))
 
     # Fetch all kernelspecs
     if endpoint.endswith("/api/kernelspecs") and method == "GET":
@@ -195,6 +205,97 @@ async def mock_gateway_request(url, **kwargs):
             return response
         else:
             raise HTTPError(404, message="Kernel does not exist: %s" % requested_kernel_id)
+
+
+# Sessions stored by the mocked gateway.  Key = session_id, Value = row (dict).
+running_sessions: dict[str, dict[str, Any]] = {}
+
+# (method, url) of each session request received by the mocked gateway.
+gateway_session_requests: list[tuple[str, str]] = []
+
+# Whether the mocked gateway returns the legacy session model used by Kernel Gateway
+# and Enterprise Gateway ({"id", "notebook": {"path"}, "kernel"}) or the jupyter_server model.
+gateway_session_model: dict[str, bool] = {"legacy": True}
+
+
+def gateway_session_response_model(row):
+    """Build the session model returned by the mocked gateway for a stored row."""
+    kernel = running_kernels.get(row["kernel_id"])
+    if gateway_session_model["legacy"]:
+        return {"id": row["session_id"], "notebook": {"path": row["path"]}, "kernel": kernel}
+    return {
+        "id": row["session_id"],
+        "path": row["path"],
+        "name": row["name"],
+        "type": row["type"],
+        "kernel": kernel,
+    }
+
+
+async def mock_gateway_session_request(request, endpoint, method, body):
+    """Emulate the gateway's /api/sessions endpoints."""
+    gateway_session_requests.append((method, endpoint))
+
+    def respond(code, model=None):
+        buffer = BytesIO(json.dumps(model).encode("utf-8")) if model is not None else None
+        return HTTPResponse(request, code, buffer=buffer)
+
+    session_id = endpoint.rpartition("/api/sessions")[2].strip("/")
+
+    # Create session (and its kernel)
+    if not session_id and method == "POST":
+        json_body = json.loads(body)
+        kernel_name = (json_body.get("kernel") or {}).get("name") or "kspec_foo"
+        kernel = generate_model(kernel_name)
+        running_kernels[kernel["id"]] = kernel
+        row = {
+            "session_id": str(uuid.uuid4()),
+            "path": json_body.get("path"),
+            "name": json_body.get("name"),
+            "type": json_body.get("type"),
+            "kernel_id": kernel["id"],
+        }
+        running_sessions[row["session_id"]] = row
+        return respond(201, gateway_session_response_model(row))
+
+    # List sessions
+    if not session_id and method == "GET":
+        models = [gateway_session_response_model(row) for row in running_sessions.values()]
+        return respond(200, models)
+
+    if session_id not in running_sessions:
+        raise HTTPError(404, message="Session not found: %s" % session_id)
+    row = running_sessions[session_id]
+
+    # Fetch session
+    if method == "GET":
+        if gateway_session_model.get("get_fails"):
+            # Kernel Gateway <= 3.0.1 and Enterprise Gateway fail to serve single sessions.
+            raise HTTPError(500, message="Unhandled error")
+        return respond(200, gateway_session_response_model(row))
+
+    # Update session
+    if method == "PATCH":
+        json_body = json.loads(body)
+        for column in ("path", "name", "type"):
+            if column in json_body:
+                row[column] = json_body[column]
+        new_kernel_id = (json_body.get("kernel") or {}).get("id")
+        if new_kernel_id and new_kernel_id != row["kernel_id"]:
+            if new_kernel_id not in running_kernels:
+                raise HTTPError(400, message="No such kernel: %s" % new_kernel_id)
+            # Like the gateway, shut down the session's previous kernel.
+            running_kernels.pop(row["kernel_id"], None)
+            row["kernel_id"] = new_kernel_id
+        return respond(200, gateway_session_response_model(row))
+
+    # Delete session (and its kernel)
+    if method == "DELETE":
+        running_kernels.pop(row["kernel_id"], None)
+        running_sessions.pop(session_id)
+        return respond(204)
+
+    raise HTTPError(405, message="Unexpected session request: %s %s" % (method, endpoint))
 
 
 mocked_gateway = patch("jupyter_server.gateway.managers.gateway_request", mock_gateway_request)
@@ -617,6 +718,275 @@ async def test_gateway_shutdown(init_gateway, jp_serverapp, jp_fetch, missing_ke
 
     assert await is_kernel_running(jp_fetch, k1) is False
     assert await is_kernel_running(jp_fetch, k2) is False
+
+
+def test_gateway_session_forwarding_cli_options(jp_configurable_serverapp):
+    managed_session_manager = "jupyter_server.gateway.managers.GatewayManagedSessionManager"
+    GatewayClient.clear_instance()
+    app = jp_configurable_serverapp(
+        argv=[
+            "--gateway-url=" + mock_gateway_url,
+            "--ServerApp.session_manager_class=" + managed_session_manager,
+            "--GatewayClient.sessions_endpoint=/custom/sessions",
+        ]
+    )
+    assert isinstance(app.session_manager, GatewayManagedSessionManager)
+    assert app.session_manager.sessions_url == mock_gateway_url + "/custom/sessions"
+    GatewayClient.clear_instance()
+
+
+async def test_gateway_session_forwarding_default_off(init_gateway, jp_serverapp, jp_fetch):
+    # By default, sessions are kept in the server's session database and the
+    # gateway's sessions endpoint is never used.
+    assert type(jp_serverapp.session_manager) is GatewaySessionManager
+    gateway_session_requests.clear()
+
+    session_id, kernel_id = await create_session(jp_fetch, "kspec_foo")
+    assert await is_session_active(jp_fetch, session_id) is True
+    rows = jp_serverapp.session_manager.cursor.execute("SELECT session_id FROM session").fetchall()
+    assert [row["session_id"] for row in rows] == [session_id]
+    await delete_session(jp_fetch, session_id)
+
+    assert gateway_session_requests == []
+    assert running_sessions == {}
+
+
+@pytest.fixture
+def forward_sessions(init_gateway, jp_serverapp):
+    """Use GatewayManagedSessionManager and reset the mocked gateway's session state."""
+    default_manager = jp_serverapp.session_manager
+    manager = GatewayManagedSessionManager(
+        parent=jp_serverapp,
+        log=jp_serverapp.log,
+        kernel_manager=jp_serverapp.kernel_manager,
+        contents_manager=jp_serverapp.contents_manager,
+    )
+    jp_serverapp.session_manager = manager
+    jp_serverapp.web_app.settings["session_manager"] = manager
+    running_sessions.clear()
+    gateway_session_requests.clear()
+    yield manager
+    jp_serverapp.session_manager = default_manager
+    jp_serverapp.web_app.settings["session_manager"] = default_manager
+    gateway_session_model["legacy"] = True
+    gateway_session_model.pop("get_fails", None)
+    for row in running_sessions.values():
+        running_kernels.pop(row["kernel_id"], None)
+    running_sessions.clear()
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_gateway_session_forwarding_crud(
+    forward_sessions, jp_serverapp, jp_fetch, monkeypatch, legacy
+):
+    gateway_session_model["legacy"] = legacy
+    km = jp_serverapp.kernel_manager
+    expected_name = None if legacy else "fwd.ipynb"
+
+    with mocked_gateway:
+        # create
+        body = json.dumps(
+            {
+                "path": "fwd.ipynb",
+                "name": "fwd.ipynb",
+                "type": "notebook",
+                "kernel": {"name": "kspec_foo"},
+            }
+        )
+        r = await jp_fetch("api", "sessions", method="POST", body=body)
+        assert r.code == 201
+        model = json.loads(r.body.decode("utf-8"))
+        session_id = model["id"]
+        kernel_id = model["kernel"]["id"]
+        assert model["path"] == "fwd.ipynb"
+        assert model["name"] == expected_name
+        assert model["type"] == "notebook"
+        assert model["notebook"] == {"path": "fwd.ipynb", "name": expected_name}
+        assert model["kernel"] == running_kernels[kernel_id]
+        assert model["kernel"]["name"] == "kspec_foo"
+        assert r.headers["Location"].endswith("/api/sessions/" + session_id)
+        # The session lives on the gateway, not in the server's session database...
+        assert list(running_sessions) == [session_id]
+        assert running_sessions[session_id]["kernel_id"] == kernel_id
+        assert forward_sessions.cursor.execute("SELECT * FROM session").fetchall() == []
+        # ...and its gateway kernel is tracked by the kernel manager.
+        assert kernel_id in km
+
+        # creating a session for an existing path returns the existing session
+        r = await jp_fetch("api", "sessions", method="POST", body=body)
+        assert r.code == 201
+        assert json.loads(r.body.decode("utf-8"))["id"] == session_id
+        assert list(running_sessions) == [session_id]
+
+        # get
+        r = await jp_fetch("api", "sessions", session_id, method="GET")
+        assert json.loads(r.body.decode("utf-8")) == model
+        assert ("GET", f"{mock_gateway_url}/api/sessions/{session_id}") in gateway_session_requests
+
+        # list
+        r = await jp_fetch("api", "sessions", method="GET")
+        assert json.loads(r.body.decode("utf-8")) == [model]
+
+        # update path
+        r = await jp_fetch(
+            "api", "sessions", session_id, method="PATCH", body=json.dumps({"path": "new.ipynb"})
+        )
+        model = json.loads(r.body.decode("utf-8"))
+        assert model["path"] == "new.ipynb"
+        assert model["notebook"]["path"] == "new.ipynb"
+        assert running_sessions[session_id]["path"] == "new.ipynb"
+
+        # update kernel: a new kernel is started on the gateway and the session points to it
+        monkeypatch.setenv("KERNEL_KSPEC_NAME", "kspec_bar")
+        r = await jp_fetch(
+            "api",
+            "sessions",
+            session_id,
+            method="PATCH",
+            body=json.dumps({"kernel": {"name": "kspec_bar"}}),
+        )
+        model = json.loads(r.body.decode("utf-8"))
+        new_kernel_id = model["kernel"]["id"]
+        assert new_kernel_id != kernel_id
+        assert model["kernel"]["name"] == "kspec_bar"
+        assert running_sessions[session_id]["kernel_id"] == new_kernel_id
+        assert kernel_id not in running_kernels
+        assert kernel_id not in km
+        assert new_kernel_id in km
+
+        # delete
+        r = await jp_fetch("api", "sessions", session_id, method="DELETE")
+        assert r.code == 204
+        assert running_sessions == {}
+        assert new_kernel_id not in running_kernels
+        assert new_kernel_id not in km
+
+        with pytest.raises(tornado.httpclient.HTTPClientError) as e:
+            await jp_fetch("api", "sessions", session_id, method="GET")
+        assert expected_http_error(e, 404)
+
+        with pytest.raises(tornado.httpclient.HTTPClientError) as e:
+            await jp_fetch("api", "sessions", session_id, method="DELETE")
+        assert expected_http_error(e, 404)
+
+        r = await jp_fetch("api", "sessions", method="GET")
+        assert json.loads(r.body.decode("utf-8")) == []
+
+
+async def test_gateway_session_forwarding_get_by_column(forward_sessions):
+    sm = forward_sessions
+    with mocked_gateway:
+        model = await sm.create_session(
+            path="console-1", name="Console 1", type="console", kernel_name="kspec_bar"
+        )
+        # The legacy gateway model only conveys notebook sessions.
+        assert model["type"] == "notebook"
+        assert await sm.session_exists(path="console-1") is True
+        assert await sm.session_exists(path="other") is False
+        assert await sm.get_session(path="console-1") == model
+        assert await sm.get_session(kernel_id=model["kernel"]["id"]) == model
+        with pytest.raises(HTTPError) as e:
+            await sm.get_session(path="other")
+        assert e.value.status_code == 404
+        with pytest.raises(TypeError):
+            await sm.get_session(bad_column="x")
+        with pytest.raises(TypeError):
+            await sm.get_session()
+        with pytest.raises(TypeError):
+            await sm.update_session(model["id"], bad_column="x")
+        # An empty update is a no-op that only checks that the session exists.
+        await sm.update_session(model["id"])
+        assert ("PATCH", sm._session_url(model["id"])) not in gateway_session_requests
+        await sm.delete_session(model["id"])
+        assert running_sessions == {}
+
+
+async def test_gateway_session_forwarding_get_falls_back_to_list(forward_sessions):
+    # A gateway that cannot serve GET /api/sessions/{id} still works via the list endpoint.
+    sm = forward_sessions
+    with mocked_gateway:
+        model = await sm.create_session(path="a.ipynb", type="notebook", kernel_name="kspec_foo")
+        gateway_session_model["get_fails"] = True
+        assert await sm.get_session(session_id=model["id"]) == model
+        await sm.delete_session(model["id"])
+        assert running_sessions == {}
+        with pytest.raises(HTTPError) as e:
+            await sm.get_session(session_id=model["id"])
+        assert e.value.status_code == 404
+
+
+async def test_gateway_session_forwarding_tracks_unknown_kernels(
+    forward_sessions, jp_serverapp, jp_fetch
+):
+    # A session created on the gateway by someone else (e.g., a previous server
+    # instance) is listed and its kernel becomes tracked by the kernel manager.
+    kernel = generate_model("kspec_foo")
+    running_kernels[kernel["id"]] = kernel
+    session_id = str(uuid.uuid4())
+    running_sessions[session_id] = {
+        "session_id": session_id,
+        "path": "other.ipynb",
+        "name": None,
+        "type": "notebook",
+        "kernel_id": kernel["id"],
+    }
+    assert kernel["id"] not in jp_serverapp.kernel_manager
+
+    with mocked_gateway:
+        r = await jp_fetch("api", "sessions", method="GET")
+        sessions = json.loads(r.body.decode("utf-8"))
+        assert [s["id"] for s in sessions] == [session_id]
+        assert sessions[0]["path"] == "other.ipynb"
+        assert kernel["id"] in jp_serverapp.kernel_manager
+
+        r = await jp_fetch("api", "sessions", session_id, method="DELETE")
+        assert r.code == 204
+        assert kernel["id"] not in jp_serverapp.kernel_manager
+
+
+@pytest.mark.parametrize(
+    "gateway_model, expected",
+    [
+        (
+            # Kernel Gateway / Enterprise Gateway legacy model
+            {"id": "s1", "notebook": {"path": "a/b.ipynb"}, "kernel": {"id": "k1"}},
+            {
+                "id": "s1",
+                "path": "a/b.ipynb",
+                "name": None,
+                "type": "notebook",
+                "kernel": {"id": "k1"},
+                "notebook": {"path": "a/b.ipynb", "name": None},
+            },
+        ),
+        (
+            # jupyter_server model for a notebook session
+            {
+                "id": "s2",
+                "path": "b.ipynb",
+                "name": "b.ipynb",
+                "type": "notebook",
+                "kernel": {"id": "k2"},
+                "notebook": {"path": "b.ipynb", "name": "b.ipynb"},
+            },
+            {
+                "id": "s2",
+                "path": "b.ipynb",
+                "name": "b.ipynb",
+                "type": "notebook",
+                "kernel": {"id": "k2"},
+                "notebook": {"path": "b.ipynb", "name": "b.ipynb"},
+            },
+        ),
+        (
+            # jupyter_server model for a console session
+            {"id": "s3", "path": "c", "name": "C", "type": "console", "kernel": {"id": "k3"}},
+            {"id": "s3", "path": "c", "name": "C", "type": "console", "kernel": {"id": "k3"}},
+        ),
+    ],
+)
+def test_gateway_session_model_normalization(gateway_model, expected):
+    assert GatewayManagedSessionManager._normalize_session_model(gateway_model) == expected
 
 
 @patch("websocket.create_connection", mock_websocket_create_connection(recv_side_effect=Exception))
