@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file.
 
 <!-- <START NEW CHANGELOG ENTRY> -->
 
+## 2.21.2
+
+([Full Changelog](https://github.com/jupyter-server/jupyter_server/compare/v2.21.1...88b060424c5f6206fdddf15232970158295ef97b))
+
+### Bugs fixed
+
+- Do not cancel `km.ready` when shutting down a pending kernel [#1745](https://github.com/jupyter-server/jupyter_server/pull/1745) ([@MaicoTimmerman](https://github.com/MaicoTimmerman), [@Zsailer](https://github.com/Zsailer))
+- Fix two messages that showed their placeholders literally [#1735](https://github.com/jupyter-server/jupyter_server/pull/1735) ([@farisbasha](https://github.com/farisbasha), [@krassowski](https://github.com/krassowski))
+- Fix test failures from Tornado 6.6 and newer runners [#1717](https://github.com/jupyter-server/jupyter_server/pull/1717) ([@Zsailer](https://github.com/Zsailer))
+- Honor `ServerApp` websocket ping settings [#1700](https://github.com/jupyter-server/jupyter_server/pull/1700) ([@GruffElixir](https://github.com/GruffElixir), [@jasongrout](https://github.com/jasongrout), [@krassowski](https://github.com/krassowski), [@yuvipanda](https://github.com/yuvipanda))
+
+### Other merged PRs
+
+- Update security contact email for vulnerability reports [#1737](https://github.com/jupyter-server/jupyter_server/pull/1737) ([@jasongrout](https://github.com/jasongrout), [@minrk](https://github.com/minrk))
+
+### Contributors to this release
+
+The following people contributed discussions, new ideas, code and documentation contributions, and review.
+See [our definition of contributors](https://github-activity.readthedocs.io/en/latest/use/#how-does-this-tool-define-contributions-in-the-reports).
+
+([GitHub contributors page for this release](https://github.com/jupyter-server/jupyter_server/graphs/contributors?from=2026-09-15&to=2026-12-09&type=c))
+
+@Aathi-27 ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter_server+involves%3AAathi-27+updated%3A2026-09-15..2026-12-09&type=Issues)) | @farisbasha ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter_server+involves%3Afarisbasha+updated%3A2026-09-15..2026-12-09&type=Issues)) | @GruffElixir ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter_server+involves%3AGruffElixir+updated%3A2026-09-15..2026-12-09&type=Issues)) | @jasongrout ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter_server+involves%3Ajasongrout+updated%3A2026-09-15..2026-12-09&type=Issues)) | @krassowski ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter_server+involves%3Akrassowski+updated%3A2026-09-15..2026-12-09&type=Issues)) | @MaicoTimmerman ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter_server+involves%3AMaicoTimmerman+updated%3A2026-09-15..2026-12-09&type=Issues)) | @minrk ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter_server+involves%3Aminrk+updated%3A2026-09-15..2026-12-09&type=Issues)) | @yuvipanda ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter_server+involves%3Ayuvipanda+updated%3A2026-09-15..2026-12-09&type=Issues)) | @Zsailer ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter_server+involves%3AZsailer+updated%3A2026-09-15..2026-12-09&type=Issues))
+
+<!-- <END NEW CHANGELOG ENTRY> -->
+
 ## 2.21.1
 
 ([Full Changelog](https://github.com/jupyter-server/jupyter_server/compare/v2.21.0...00d45c80eeb0f50f191b236ee47cc1d82a7db9ca))
@@ -24,8 +50,6 @@ See [our definition of contributors](https://github-activity.readthedocs.io/en/l
 ([GitHub contributors page for this release](https://github.com/jupyter-server/jupyter_server/graphs/contributors?from=2026-08-27&to=2026-09-15&type=c))
 
 @andrii-i ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter_server+involves%3Aandrii-i+updated%3A2026-08-27..2026-09-15&type=Issues)) | @jtpio ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter_server+involves%3Ajtpio+updated%3A2026-08-27..2026-09-15&type=Issues)) | @krassowski ([activity](https://github.com/search?q=repo%3Ajupyter-server%2Fjupyter_server+involves%3Akrassowski+updated%3A2026-08-27..2026-09-15&type=Issues))
-
-<!-- <END NEW CHANGELOG ENTRY> -->
 
 ## 2.21.0
 
