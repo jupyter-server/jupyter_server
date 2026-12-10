@@ -3,7 +3,7 @@ import gc
 import json
 import os
 import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from jupyter_client.jsonutil import json_clean, json_default
@@ -14,6 +14,24 @@ from jupyter_server.serverapp import ServerApp
 from jupyter_server.services.kernels.connection.channels import ZMQChannelsWebsocketConnection
 from jupyter_server.services.kernels.websocket import KernelWebsocketHandler
 from tests.utils import http_request
+
+
+async def test_kernel_websocket_sets_nodelay(jp_serverapp: ServerApp) -> None:
+    """Kernel websockets must disable Nagle's algorithm.
+
+    Small messages (busy/reply/idle) otherwise wait for delayed ACKs and add
+    tens of milliseconds to every round trip.
+    """
+    app = jp_serverapp
+    request = http_request("foo", "GET")
+    request.connection = MagicMock()
+    handler = KernelWebsocketHandler(app.web_app, request)
+    handler.ws_connection = MagicMock()
+    handler.connection = MagicMock()
+    handler.connection.connect = AsyncMock()
+    handler.kernel_id = "kernel-id"
+    await handler.open("kernel-id")
+    handler.ws_connection.set_nodelay.assert_called_once_with(True)
 
 
 async def test_websocket_connection(jp_serverapp: ServerApp) -> None:
