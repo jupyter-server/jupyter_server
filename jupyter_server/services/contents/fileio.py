@@ -10,6 +10,7 @@ import errno
 import hashlib
 import os
 import shutil
+import sys
 from base64 import decodebytes, encodebytes
 from contextlib import contextmanager
 from functools import partial
@@ -22,6 +23,13 @@ from traitlets.config import Configurable
 from traitlets.config.configurable import LoggingConfigurable
 
 from jupyter_server.utils import ApiPath, to_api_path, to_os_path
+
+_WINDOWS_INVALID_CHARS = frozenset('<>:"|?*')
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
 
 
 def replace_file(src, dst):
@@ -286,6 +294,26 @@ class FileManagerMixin(LoggingConfigurable, Configurable):
         like shutil.copy2, but log errors in copystat
         """
         copy2_safe(src, dest, log=self.log)
+
+    def _validate_os_path(self, path: str) -> None:
+        """Validate that an API path can be safely stored on the host OS.
+
+        On Windows, rejects path segments containing illegal characters
+        (including ``:`` which can silently write to an NTFS Alternate Data
+        Stream), control characters, trailing dots or spaces (which Windows
+        silently strips), or reserved device names.
+        """
+        if sys.platform == "win32":
+            for part in path.replace("\\", "/").strip("/").split("/"):
+                if not part or part in {".", ".."}:
+                    continue
+                if any(ch in _WINDOWS_INVALID_CHARS or ord(ch) < 32 for ch in part):
+                    raise HTTPError(400, f"Invalid filename for Windows: {path!r}")
+                if part.endswith((".", " ")):
+                    raise HTTPError(400, f"Invalid filename for Windows: {path!r}")
+                stem = part.split(".", 1)[0].rstrip(" ").upper()
+                if stem in _WINDOWS_RESERVED_NAMES:
+                    raise HTTPError(400, f"Invalid filename for Windows: {path!r}")
 
     def _get_os_path(self, path):
         """Given an API path, return its file system path.
