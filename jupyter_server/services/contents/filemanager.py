@@ -538,6 +538,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
         if "content" not in model and model["type"] != "directory":
             raise web.HTTPError(400, "No file content provided")
         os_path = self._get_os_path(path)
+        self._validate_os_path(path)
 
         if not self.allow_hidden and is_hidden(os_path, self.root_dir):
             raise web.HTTPError(400, f"Cannot create file or directory {os_path!r}")
@@ -638,6 +639,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
 
         new_os_path = self._get_os_path(new_path)
         old_os_path = self._get_os_path(old_path)
+        self._validate_os_path(new_path)
 
         if not self.allow_hidden and (
             is_hidden(old_os_path, self.root_dir) or is_hidden(new_os_path, self.root_dir)
@@ -1009,6 +1011,7 @@ class AsyncFileContentsManager(  # type: ignore[misc]
             raise web.HTTPError(400, "No file content provided")
 
         os_path = self._get_os_path(path)
+        self._validate_os_path(path)
         self.log.debug("Saving %s", os_path)
 
         validation_error: dict[str, t.Any] = {}
@@ -1109,6 +1112,7 @@ class AsyncFileContentsManager(  # type: ignore[misc]
 
         new_os_path = self._get_os_path(new_path)
         old_os_path = self._get_os_path(old_path)
+        self._validate_os_path(new_path)
 
         if not self.allow_hidden and (
             is_hidden(old_os_path, self.root_dir) or is_hidden(new_os_path, self.root_dir)
