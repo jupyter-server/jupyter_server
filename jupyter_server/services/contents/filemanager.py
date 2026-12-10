@@ -44,6 +44,50 @@ except ImportError:
 _script_exporter = None
 
 
+# Windows silently rewrites some names instead of rejecting them: a colon
+# creates an alternate data stream and a trailing dot or space is stripped, so
+# the model returned by the contents API would not describe the file on disk.
+# See jupyter-server#1729.
+_WINDOWS_FORBIDDEN_NAME_CHARS = frozenset('<>:"/\\|?*')
+_WINDOWS_RESERVED_NAMES = frozenset(
+    ["con", "prn", "aux", "nul"]
+    + [f"com{i}" for i in range(1, 10)]
+    + [f"lpt{i}" for i in range(1, 10)]
+)
+
+
+def _is_invalid_windows_filename(name: str) -> bool:
+    """Return whether Windows would reject or silently rewrite this name."""
+    if not name:
+        return True
+    if any(char in _WINDOWS_FORBIDDEN_NAME_CHARS or ord(char) < 32 for char in name):
+        return True
+    if name[-1] in " .":
+        return True
+    # Reserved device names are also reserved with an extension, e.g. CON.txt
+    return name.split(".")[0].rstrip(" ").lower() in _WINDOWS_RESERVED_NAMES
+
+
+def _validate_path(path: str) -> None:
+    """Reject path components that Windows cannot store as given.
+
+    Only used on write paths: an odd name that already exists should stay
+    readable and deletable so that users can clean it up.
+    """
+    if os.name != "nt":
+        return
+    # Backslashes already act as separators on Windows (to_os_path joins the
+    # parts with the native separator), so split on both kinds.
+    for part in path.replace("\\", "/").split("/"):
+        if not part or part in (".", ".."):
+            continue
+        # Leave absolute/drive paths to _get_os_path, which reports them as 404.
+        if os.path.splitdrive(part)[0]:
+            continue
+        if _is_invalid_windows_filename(part):
+            raise web.HTTPError(400, f"Invalid file name on Windows: {part!r}")
+
+
 def _get_created_timestamp(info: os.stat_result) -> float:
     """Get best-effort file creation timestamp from stat result.
 
@@ -530,6 +574,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
     def save(self, model, path=""):
         """Save the file model and return the model with no content."""
         path = path.strip("/")
+        _validate_path(path)
 
         self.run_pre_save_hooks(model=model, path=path)
 
@@ -635,6 +680,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
         new_path = new_path.strip("/")
         if new_path == old_path:
             return
+        _validate_path(new_path)
 
         new_os_path = self._get_os_path(new_path)
         old_os_path = self._get_os_path(old_path)
@@ -1000,6 +1046,7 @@ class AsyncFileContentsManager(  # type: ignore[misc]
     async def save(self, model, path=""):
         """Save the file model and return the model with no content."""
         path = path.strip("/")
+        _validate_path(path)
 
         self.run_pre_save_hooks(model=model, path=path)
 
@@ -1106,6 +1153,7 @@ class AsyncFileContentsManager(  # type: ignore[misc]
         new_path = new_path.strip("/")
         if new_path == old_path:
             return
+        _validate_path(new_path)
 
         new_os_path = self._get_os_path(new_path)
         old_os_path = self._get_os_path(old_path)

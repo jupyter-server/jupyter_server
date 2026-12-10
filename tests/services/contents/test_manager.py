@@ -18,6 +18,7 @@ from jupyter_server.services.contents.filemanager import (
     AsyncFileContentsManager,
     FileContentsManager,
     _get_created_timestamp,
+    _is_invalid_windows_filename,
 )
 
 from ...utils import expected_http_error
@@ -744,6 +745,78 @@ async def test_save(jp_contents_manager):
     assert "path" in model
     assert model["name"] == "Untitled.ipynb"
     assert model["path"] == "foo/Untitled.ipynb"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ok.txt",
+        "a b.txt",
+        "CONSOLE",
+        "con artist.txt",
+        "com10.txt",
+        "trailing.txt",
+    ],
+)
+def test_valid_windows_filename(name):
+    assert not _is_invalid_windows_filename(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "note.txt:secret",
+        "report.txt.",
+        "trailing ",
+        "CON",
+        "con.txt",
+        "nul",
+        "COM1",
+        "lpt9.txt",
+        "x<y.txt",
+        "bad|name.txt",
+        "bell\x07.txt",
+    ],
+)
+def test_invalid_windows_filename(name):
+    assert _is_invalid_windows_filename(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "note.txt:secret",
+        "report.txt.",
+        "trailing ",
+        "CON",
+        "con.txt",
+        "nul.txt",
+        "x<y.txt",
+        "bad|name.txt",
+        "bell\x07.txt",
+        "sub/dir:name.txt",
+    ],
+)
+@pytest.mark.skipif(os.name != "nt", reason="Windows filename rules")
+async def test_save_rejects_invalid_windows_filename(jp_contents_manager, name):
+    cm = jp_contents_manager
+    with pytest.raises(HTTPError) as e:
+        await ensure_async(cm.save({"type": "file", "format": "text", "content": "x"}, name))
+    assert expected_http_error(e, 400)
+    assert not await ensure_async(cm.exists(name))
+    assert os.listdir(cm.root_dir) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows filename rules")
+async def test_rename_rejects_invalid_windows_filename(jp_contents_manager):
+    cm = jp_contents_manager
+    await ensure_async(cm.save({"type": "file", "format": "text", "content": "x"}, "ok.txt"))
+    with pytest.raises(HTTPError) as e:
+        await ensure_async(cm.rename_file("ok.txt", "bad:name.txt"))
+    assert expected_http_error(e, 400)
+    assert await ensure_async(cm.exists("ok.txt"))
+    assert not await ensure_async(cm.exists("bad:name.txt"))
 
 
 async def test_delete(jp_contents_manager):
