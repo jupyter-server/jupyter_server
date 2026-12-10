@@ -77,6 +77,48 @@ async def test_get_dir_no_contents(jp_fetch, contents, path, name):
     assert model["content"] is None
 
 
+@pytest.mark.parametrize("path", ["", "foo", "foo/a.txt", "foo/a.ipynb"])
+async def test_head_contents(jp_fetch, jp_serverapp, contents, path):
+    get = await jp_fetch("api", "contents", path, method="GET")
+    cm = jp_serverapp.contents_manager
+    with patch.object(cm, "get", wraps=cm.get) as get_model:
+        head = await jp_fetch("api", "contents", path, method="HEAD")
+
+    get_model.assert_called_once()
+    assert get_model.call_args.kwargs["content"] == 0
+    assert head.code == get.code == 200
+    assert head.body == b""
+    assert head.headers["Last-Modified"] == get.headers["Last-Modified"]
+    assert head.headers["Content-Type"] == get.headers["Content-Type"]
+    assert "Content-Length" not in head.headers
+    assert "Etag" not in head.headers
+
+
+@pytest.mark.parametrize(
+    "path,params,status",
+    [
+        ("nonexistent.txt", {}, 404),
+        (".hidden.txt", {}, 404),
+        ("foo/a.txt", {"format": "invalid"}, 400),
+        ("foo/a.txt", {"type": "directory"}, 400),
+    ],
+)
+async def test_head_contents_errors(jp_fetch, contents, contents_dir, path, params, status):
+    (contents_dir / ".hidden.txt").touch()
+    with pytest.raises(tornado.httpclient.HTTPClientError) as e:
+        await jp_fetch("api", "contents", path, method="HEAD", params=params)
+    assert e.value.code == status
+    assert e.value.response.body == b""
+
+
+async def test_head_contents_unauthorized(jp_fetch, jp_serverapp):
+    with patch.object(jp_serverapp.authorizer, "is_authorized", return_value=False):
+        with pytest.raises(tornado.httpclient.HTTPClientError) as e:
+            await jp_fetch("api", "contents", method="HEAD")
+    assert e.value.code == 403
+    assert e.value.response.body == b""
+
+
 async def test_list_nonexistant_dir(jp_fetch, contents):
     with pytest.raises(tornado.httpclient.HTTPClientError):
         await jp_fetch(
