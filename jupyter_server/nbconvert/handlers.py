@@ -132,7 +132,7 @@ class NbconvertFileHandler(JupyterHandler):
         name = model["name"]
         if model["type"] != "notebook":
             # not a notebook, redirect to files
-            return FilesRedirectHandler.redirect_to_files(self, path)
+            return await FilesRedirectHandler.redirect_to_files(self, path)
 
         nb = model["content"]
 

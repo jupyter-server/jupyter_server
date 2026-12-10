@@ -96,6 +96,22 @@ async def test_from_file_404(jp_fetch, notebook):
     assert expected_http_error(e, 404)
 
 
+async def test_from_file_not_notebook_redirects(jp_fetch, jp_root_dir, jp_base_url):
+    (jp_root_dir / "foo").mkdir(exist_ok=True)
+    (jp_root_dir / "foo" / "file.txt").write_text("plain text", encoding="utf-8")
+    r = await jp_fetch(
+        "nbconvert",
+        "html",
+        "foo",
+        "file.txt",
+        method="GET",
+        follow_redirects=False,
+        raise_error=False,
+    )
+    assert r.code == 302
+    assert r.headers["Location"] == jp_base_url + "files/foo/file.txt"
+
+
 async def test_from_file_download(jp_fetch, notebook):
     r = await jp_fetch(
         "nbconvert",
