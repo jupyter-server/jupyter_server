@@ -303,18 +303,17 @@ class FileManagerMixin(LoggingConfigurable, Configurable):
         Stream), control characters, trailing dots or spaces (which Windows
         silently strips), or reserved device names.
         """
-        if sys.platform != "win32":
-            return
-        for part in path.strip("/").split("/"):
-            if not part or part in {".", ".."}:
-                continue
-            if any(ch in _WINDOWS_INVALID_CHARS or ord(ch) < 32 for ch in part):
-                raise HTTPError(400, f"Invalid filename for Windows: {path!r}")
-            if part.endswith((".", " ")):
-                raise HTTPError(400, f"Invalid filename for Windows: {path!r}")
-            stem = part.split(".", 1)[0].rstrip(" ").upper()
-            if stem in _WINDOWS_RESERVED_NAMES:
-                raise HTTPError(400, f"Invalid filename for Windows: {path!r}")
+        if sys.platform == "win32":
+            for part in path.strip("/").split("/"):
+                if not part or part in {".", ".."}:
+                    continue
+                if any(ch in _WINDOWS_INVALID_CHARS or ord(ch) < 32 for ch in part):
+                    raise HTTPError(400, f"Invalid filename for Windows: {path!r}")
+                if part.endswith((".", " ")):
+                    raise HTTPError(400, f"Invalid filename for Windows: {path!r}")
+                stem = part.split(".", 1)[0].rstrip(" ").upper()
+                if stem in _WINDOWS_RESERVED_NAMES:
+                    raise HTTPError(400, f"Invalid filename for Windows: {path!r}")
 
     def _get_os_path(self, path):
         """Given an API path, return its file system path.
