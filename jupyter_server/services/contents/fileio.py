@@ -304,7 +304,7 @@ class FileManagerMixin(LoggingConfigurable, Configurable):
         silently strips), or reserved device names.
         """
         if sys.platform == "win32":
-            for part in path.strip("/").split("/"):
+            for part in path.replace("\\", "/").strip("/").split("/"):
                 if not part or part in {".", ".."}:
                     continue
                 if any(ch in _WINDOWS_INVALID_CHARS or ord(ch) < 32 for ch in part):

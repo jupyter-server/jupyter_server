@@ -1475,6 +1475,9 @@ def test_run_post_save_hook_error_message():
         "COM1.ipynb",
         "subdir/note.txt:stream",
         "bad_dir./file.txt",
+        "subdir\\CON",
+        "subdir\\nul.txt",
+        "subdir\\bad_dir.\\file.txt",
     ],
 )
 async def test_windows_invalid_filenames_rejected(jp_contents_manager, monkeypatch, invalid_path):
