@@ -474,6 +474,7 @@ class MappingKernelManager(MultiKernelManager):
     async def _async_restart_kernel(self, kernel_id, now=False):
         """Restart a kernel by kernel_id"""
         self._check_kernel_id(kernel_id)
+        previous_info = getattr(self.get_kernel(kernel_id), "_kernel_info_future", None)
         await self.pinned_superclass._async_restart_kernel(self, kernel_id, now=now)
         kernel = self.get_kernel(kernel_id)
         # return a Future that will resolve when the kernel has successfully restarted
@@ -490,6 +491,11 @@ class MappingKernelManager(MultiKernelManager):
 
         def on_reply(msg):
             self.log.debug("Kernel info reply received: %s", kernel_id)
+            if previous_info is not None:
+                if getattr(kernel, "_kernel_info_future", None) is previous_info:
+                    delattr(kernel, "_kernel_info_future")
+                if not previous_info.done():
+                    previous_info.set_result({})
             finish()
             if not future.done():
                 future.set_result(msg)
