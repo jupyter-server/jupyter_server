@@ -355,15 +355,18 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
 
         def give_up():
             """Don't wait forever for the kernel to reply"""
-            if future.done():
+            if self._kernel_info_future.done():
                 return
             self.log.warning("Timeout waiting for kernel_info reply from %s", self.kernel_id)
-            future.set_result({})
+            self._kernel_info_future.set_result({})
 
         loop = IOLoop.current()
-        loop.add_timeout(loop.time() + self.kernel_info_timeout, give_up)
-        # actually wait for it
-        await asyncio.wrap_future(future)
+        timeout = loop.add_timeout(loop.time() + self.kernel_info_timeout, give_up)
+        try:
+            if not await asyncio.wrap_future(future):
+                self._discard_kernel_info_request()
+        finally:
+            loop.remove_timeout(timeout)
 
     def connect(self) -> asyncio.Future[None] | None:
         """Handle a connection.
@@ -459,21 +462,8 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
         # the kernel_info_request (e.g. hung/rogue), _handle_kernel_info_reply
         # will not have fired to close it. This must run before the
         # start_buffering early-return below, otherwise the channel leaks.
-        if self.kernel_info_channel is not None and not self.kernel_info_channel.closed():
-            self.kernel_info_channel.close()
-            # If this connection owned the shared kernel_info future and we
-            # are closing its channel before a reply arrives, unblock any
-            # reconnect path waiting on that pending future.
-            if not self._kernel_info_future.done():
-                self._kernel_info_future.set_result({})
-            # Allow a future connection to issue a fresh kernel_info request
-            # rather than inheriting an orphaned/empty cached future.
-            if (
-                getattr(self.kernel_manager, "_kernel_info_future", None)
-                is self._kernel_info_future
-            ):
-                del self.kernel_manager._kernel_info_future
-        self.kernel_info_channel = None
+        if self.kernel_info_channel is not None:
+            self._discard_kernel_info_request()
 
         if self.kernel_id in self.multi_kernel_manager:
             self.multi_kernel_manager.remove_restart_callback(
@@ -643,6 +633,15 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
                 except WebSocketClosedError as e:
                     self.log.warning(str(e))
 
+    def _discard_kernel_info_request(self):
+        if self.kernel_info_channel is not None and not self.kernel_info_channel.closed():
+            self.kernel_info_channel.close()
+        self.kernel_info_channel = None
+        if getattr(self.kernel_manager, "_kernel_info_future", None) is self._kernel_info_future:
+            del self.kernel_manager._kernel_info_future
+        if not self._kernel_info_future.done():
+            self._kernel_info_future.set_result({})
+
     def request_kernel_info(self):
         """send a request for kernel_info"""
         try:
@@ -675,7 +674,7 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
             msg = self.session.deserialize(msg)
         except BaseException:
             self.log.error("Bad kernel_info reply", exc_info=True)
-            self._kernel_info_future.set_result({})
+            self._finish_kernel_info({})
             return
         else:
             info = msg["content"]
