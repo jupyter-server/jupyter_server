@@ -493,7 +493,7 @@ class MappingKernelManager(MultiKernelManager):
             self.log.debug("Kernel info reply received: %s", kernel_id)
             if previous_info is not None:
                 if getattr(kernel, "_kernel_info_future", None) is previous_info:
-                    del kernel._kernel_info_future
+                    delattr(kernel, "_kernel_info_future")
                 if not previous_info.done():
                     previous_info.set_result({})
             finish()
