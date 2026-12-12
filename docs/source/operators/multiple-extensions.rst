@@ -101,4 +101,7 @@ To make sure that only some extensions are loaded, whatever else is installed an
 
     c.ServerApp.jpserver_extensions_allow_list = ["myextension"]
 
-Extensions that are not in the list are not loaded, even if they are enabled. Listing an extension does not enable it. The extension that launched the server, for example ``jupyterlab`` when running ``jupyter lab``, and the extensions it enables itself, are always allowed.
+Extensions that are not in the list are not loaded, even if they are enabled.
+Listing an extension does not enable it.
+The extension that launched the server, for example ``jupyterlab`` when running ``jupyter lab``,
+and the extensions it enables itself, are always allowed.
