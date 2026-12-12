@@ -144,6 +144,18 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
         if safe. And if ``delete_to_trash`` is True, the directory won't be deleted.""",
     )
 
+    follow_symlinks = Bool(
+        True,
+        config=True,
+        help="""If True (default), saving through the contents API follows symbolic
+        links, also to files and folders outside ``root_dir``. If False, a save fails
+        with a 400 when a part of its path below ``root_dir`` is a symbolic link,
+        also a link that appears just before the write: each part of the path is
+        opened from the folder above it with ``O_NOFOLLOW``. Use this when files are
+        saved on behalf of code that is less trusted than the server. Not supported
+        on Windows, where such saves fail with a 501.""",
+    )
+
     @default("files_handler_class")
     def _files_handler_class_default(self):
         return AuthenticatedFileHandler
@@ -519,12 +531,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
         """create a directory"""
         if not self.allow_hidden and is_hidden(os_path, self.root_dir):
             raise web.HTTPError(400, "Cannot create directory %r" % os_path)
-        if not os.path.exists(os_path):
-            with self.perm_to_403():
-                os.mkdir(os_path)
-        elif not os.path.isdir(os_path):
-            raise web.HTTPError(400, "Not a directory: %s" % (os_path))
-        else:
+        if not self._mkdir(os_path):
             self.log.debug("Directory %r already exists", os_path)
 
     def save(self, model, path=""):
@@ -989,12 +996,7 @@ class AsyncFileContentsManager(  # type: ignore[misc]
         """create a directory"""
         if not self.allow_hidden and is_hidden(os_path, self.root_dir):
             raise web.HTTPError(400, "Cannot create hidden directory %r" % os_path)
-        if not os.path.exists(os_path):
-            with self.perm_to_403():
-                await run_sync(os.mkdir, os_path)
-        elif not os.path.isdir(os_path):
-            raise web.HTTPError(400, "Not a directory: %s" % (os_path))
-        else:
+        if not await run_sync(self._mkdir, os_path):
             self.log.debug("Directory %r already exists", os_path)
 
     async def save(self, model, path=""):
