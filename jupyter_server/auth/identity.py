@@ -494,7 +494,7 @@ class IdentityProvider(LoggingConfigurable):
         # check login token from URL argument or Authorization header
         user_token = self.get_token(handler)
         authenticated = False
-        if hmac.compare_digest(user_token.encode(), token.encode()):
+        if user_token and hmac.compare_digest(user_token.encode(), token.encode()):
             # token-authenticated, set the login cookie
             self.log.debug(
                 "Accepting token-authenticated request from %s",
