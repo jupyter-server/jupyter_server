@@ -29,7 +29,6 @@ dependencies = [
     "jupyter_client>=7.4.4",
     "jupyter_core>=4.12,!=5.0.*",
     "jupyter_server_terminals>=0.4.4",
-    "nbconvert>=6.4.4",
     "nbformat>=5.3.0",
     "packaging>=22.0",
     "prometheus_client>=0.9",
@@ -56,8 +55,12 @@ Source = "https://github.com/jupyter-server/jupyter_server"
 Tracker = "https://github.com/jupyter-server/jupyter_server/issues"
 
 [project.optional-dependencies]
+nbconvert = [
+    "nbconvert>=6.4.4",
+]
 test = [
     "ipykernel",
+    "nbconvert>=6.4.4",
     "pytest-console-scripts",
     "pytest-timeout",
     "pytest-jupyter[server]>=0.7",

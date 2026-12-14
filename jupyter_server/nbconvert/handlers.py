@@ -19,6 +19,11 @@ from ..base.handlers import FilesRedirectHandler, JupyterHandler, path_regex
 
 AUTH_RESOURCE = "nbconvert"
 
+NBCONVERT_MISSING_MESSAGE = (
+    "Notebook export requires nbconvert, which is not installed on the server. "
+    'Install it with `pip install nbconvert` (or `pip install "jupyter_server[nbconvert]"`).'
+)
+
 # datetime.strftime date format for jupyter
 # inlined from ipython_genutils
 if sys.platform == "win32":
@@ -67,9 +72,12 @@ def respond_zip(handler, name, output, resources):
 
 def get_exporter(format, **kwargs):
     """get an exporter, raising appropriate errors"""
-    # if this fails, will raise 500
     try:
         from nbconvert.exporters.base import get_exporter
+    except ModuleNotFoundError as e:
+        if e.name == "nbconvert":
+            raise web.HTTPError(501, NBCONVERT_MISSING_MESSAGE) from e
+        raise web.HTTPError(500, "Could not import nbconvert: %s" % e) from e
     except ImportError as e:
         raise web.HTTPError(500, "Could not import nbconvert: %s" % e) from e
 

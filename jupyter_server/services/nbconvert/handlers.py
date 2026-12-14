@@ -33,6 +33,12 @@ class NbconvertRootHandler(APIHandler):
         """Get the list of nbconvert exporters."""
         try:
             from nbconvert.exporters import base
+        except ModuleNotFoundError as e:
+            if e.name != "nbconvert":
+                raise web.HTTPError(500, "Could not import nbconvert: %s" % e) from e
+            self.log.debug("nbconvert is not installed; no export formats available")
+            self.finish(json.dumps({}))
+            return
         except ImportError as e:
             raise web.HTTPError(500, "Could not import nbconvert: %s" % e) from e
         res = {}
