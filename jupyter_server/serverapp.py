@@ -36,7 +36,6 @@ from jupyter_client.kernelspec import KernelSpecManager
 from jupyter_client.manager import KernelManager
 from jupyter_client.session import Session
 from jupyter_core.application import JupyterApp, base_aliases, base_flags
-from jupyter_core.paths import jupyter_runtime_dir
 from jupyter_events.logger import EventLogger
 from nbformat.sign import NotebookNotary
 from tornado import httpserver, ioloop, web
@@ -153,6 +152,7 @@ from jupyter_core.paths import secure_write
 from jupyter_core.utils import ensure_async
 
 from jupyter_server.transutils import _i18n, trans
+from jupyter_server.utils import list_running_servers as list_running_servers
 from jupyter_server.utils import pathname2url, urljoin
 
 # the minimum viable tornado version: needs to be kept in sync with setup.py
@@ -3304,44 +3304,6 @@ class ServerApp(JupyterApp):
                 self.io_loop.add_callback_from_signal(self._stop)
             else:
                 self.io_loop.add_callback(self._stop)
-
-
-def list_running_servers(
-    runtime_dir: str | None = None, log: logging.Logger | None = None
-) -> t.Generator[t.Any, None, None]:
-    """Iterate over the server info files of running Jupyter servers.
-
-    Given a runtime directory, find jpserver-* files in the security directory,
-    and yield dicts of their information, each one pertaining to
-    a currently running Jupyter server instance.
-    """
-    if runtime_dir is None:
-        runtime_dir = jupyter_runtime_dir()
-
-    # The runtime dir might not exist
-    if not os.path.isdir(runtime_dir):
-        return
-
-    for file_name in os.listdir(runtime_dir):
-        if re.match("jpserver-(.+).json", file_name):
-            with open(os.path.join(runtime_dir, file_name), encoding="utf-8") as f:
-                # Handle race condition where file is being written.
-                try:
-                    info = json.load(f)
-                except json.JSONDecodeError:
-                    continue
-
-            # Simple check whether that process is really still running
-            # Also remove leftover files from IPython 2.x without a pid field
-            if ("pid" in info) and check_pid(info["pid"]):
-                yield info
-            else:
-                # If the process has died, try to delete its info file
-                try:
-                    os.unlink(os.path.join(runtime_dir, file_name))
-                except OSError as e:
-                    if log:
-                        log.warning(_i18n("Deleting server info file failed: %s.") % e)
 
 
 # -----------------------------------------------------------------------------
