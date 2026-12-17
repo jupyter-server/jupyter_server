@@ -259,3 +259,46 @@ async def test_disconnect_resolves_orphaned_kernel_info_future(jp_serverapp: Ser
     conn2.session.key = kernel.session.key
     conn2.kernel_info_timeout = 0.2
     await asyncio.wait_for(asyncio.wrap_future(conn2.request_kernel_info()), timeout=1.0)
+
+
+async def test_kernel_info_timeout_allows_retry(jp_serverapp: ServerApp) -> None:
+    app = jp_serverapp
+    km = app.kernel_manager
+    kernel_id = await km.start_kernel()
+    kernel = km.get_kernel(kernel_id)
+    conn = _make_connection(app, kernel)
+
+    with patch.object(conn.session, "send"):
+        await conn.prepare()
+
+    assert conn.kernel_info_channel is None
+    retry = _make_connection(app, kernel, timeout=5)
+    await retry.prepare()
+    assert "protocol_version" in retry._kernel_info_future.result()
+
+
+async def test_kernel_restart_releases_pending_kernel_info(jp_serverapp: ServerApp) -> None:
+    app = jp_serverapp
+    km = app.kernel_manager
+    kernel_id = await km.start_kernel()
+    kernel = km.get_kernel(kernel_id)
+    conn = _make_connection(app, kernel, timeout=60)
+
+    request_sent = asyncio.Event()
+    with patch.object(conn.session, "send", side_effect=lambda *args: request_sent.set()):
+        preparing = asyncio.create_task(conn.prepare())
+        try:
+            await asyncio.wait_for(request_sent.wait(), timeout=5)
+            assert not preparing.done()
+
+            await (await km.restart_kernel(kernel_id, now=True))
+
+            await asyncio.wait_for(asyncio.shield(preparing), timeout=1)
+            assert conn.kernel_info_channel is None
+            retry = _make_connection(app, kernel, timeout=5)
+            await retry.prepare()
+            assert "protocol_version" in retry._kernel_info_future.result()
+        finally:
+            if not preparing.done():
+                conn.disconnect()
+            await preparing
