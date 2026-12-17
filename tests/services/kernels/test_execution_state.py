@@ -111,6 +111,50 @@ async def test_execution_state(jp_fetch, jp_ws_fetch):
     ws.close()
 
 
+async def test_execution_state_after_restarting_busy_kernel(jp_fetch, jp_ws_fetch):
+    r = await jp_fetch("api", "kernels", method="POST", allow_nonstandard_methods=True)
+    kid = json.loads(r.body.decode())["id"]
+
+    ws = await jp_ws_fetch("api", "kernels", kid, "channels")
+    message_id = uuid.uuid1().hex
+    await ws.write_message(
+        json.dumps(
+            {
+                "channel": "shell",
+                "header": {
+                    "date": datetime.datetime.now(tz=datetime.timezone.utc).isoformat(),
+                    "session": uuid.uuid1().hex,
+                    "msg_id": message_id,
+                    "msg_type": "execute_request",
+                    "username": "",
+                    "version": "5.2",
+                },
+                "parent_header": {},
+                "metadata": {},
+                "content": {
+                    # Ignore the interrupt the restart sends, so the kernel is killed while busy.
+                    "code": "import signal, time\n"
+                    "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+                    "while True:\n\ttime.sleep(1)",
+                    "silent": False,
+                    "allow_stdin": False,
+                    "stop_on_error": True,
+                },
+                "buffers": [],
+            }
+        )
+    )
+    await poll_for_parent_message_status(kid, message_id, "busy", ws)
+    ws.close()
+
+    await jp_fetch("api", "kernels", kid, "restart", method="POST", allow_nonstandard_methods=True)
+    # Read the state at once: the new kernel's own status messages correct it later, but a
+    # websocket opened in between is not nudged while the state still says "busy".
+    r = await jp_fetch("api", "kernels", kid, method="GET")
+    assert json.loads(r.body.decode())["execution_state"] != "busy"
+    assert await get_execution_state(kid, jp_fetch) == "idle"
+
+
 async def get_execution_state(kid, jp_fetch):
     # There is an inherent race condition when getting the kernel execution status
     # where we might fetch the status right before an expected state change occurs.
