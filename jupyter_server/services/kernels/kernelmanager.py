@@ -206,6 +206,10 @@ class MappingKernelManager(MultiKernelManager):
     def _handle_kernel_died(self, kernel_id):
         """notice that a kernel died"""
         self.log.warning("Kernel %s died, removing from map.", kernel_id)
+        if kernel_id in self._kernels:
+            # release the activity stream and any message buffer
+            self.stop_watching_activity(kernel_id)
+            self.stop_buffering(kernel_id)
         self.remove_kernel(kernel_id)
 
     def cwd_for_path(self, path, **kwargs):
@@ -661,7 +665,7 @@ class MappingKernelManager(MultiKernelManager):
         """Stop watching IOPub messages on a kernel for activity."""
         kernel = self._kernels[kernel_id]
         if getattr(kernel, "_activity_stream", None):
-            if not kernel._activity_stream.socket.closed:
+            if not kernel._activity_stream.closed():
                 kernel._activity_stream.close()
             kernel._activity_stream = None
         if getattr(kernel, "_pending_restart_cleanup", None):

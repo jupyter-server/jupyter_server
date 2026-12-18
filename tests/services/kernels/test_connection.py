@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from jupyter_client.jsonutil import json_clean, json_default
 from jupyter_client.session import Session
+from jupyter_core.utils import ensure_async
 from tornado import web
 from zmq.eventloop.zmqstream import ZMQStream
 
@@ -367,3 +368,18 @@ async def test_stop_buffering_tolerates_closed_streams(jp_serverapp: ServerApp) 
     km.start_buffering(kernel_id, "key", {"iopub": stream})
     stream.close()  # closed behind the buffer's back
     km.stop_buffering(kernel_id)  # used to raise AttributeError
+
+
+async def test_kernel_died_closes_activity_stream(jp_serverapp: ServerApp) -> None:
+    km = jp_serverapp.kernel_manager
+    kernel_id = await km.start_kernel()
+    kernel = km.get_kernel(kernel_id)
+    while getattr(kernel, "_activity_stream", None) is None:  # watching starts asynchronously
+        await asyncio.sleep(0.05)
+    stream = kernel._activity_stream
+    assert stream is not None and not stream.closed()
+    await ensure_async(kernel.shutdown_kernel(now=True))  # the kernel really is dead
+    km._handle_kernel_died(kernel_id)
+    assert stream.closed()
+    # a second call (kernel already gone) must be harmless
+    km._handle_kernel_died(kernel_id)
