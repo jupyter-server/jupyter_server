@@ -30,6 +30,9 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     # register an additional marker
     config.addinivalue_line("markers", "integration_test")
+    config.addinivalue_line(
+        "markers", "expect_stream_leak: the test deliberately triggers the leaked-ZMQStream warning"
+    )
 
 
 def pytest_runtest_setup(item):
@@ -42,6 +45,19 @@ def pytest_runtest_setup(item):
         pytest.skip(
             "Skipping this test because it's marked 'integration_test'. Run integration tests using the `--integration_tests` flag."
         )
+
+
+@pytest.fixture(autouse=True)
+def _fail_on_leaked_zmq_stream(request, caplog):
+    """Fail any test during which a kernel connection logged a leaked-stream warning."""
+    from jupyter_server.services.kernels.connection.channels import LEAKED_STREAM_WARNING
+
+    yield
+    if request.node.get_closest_marker("expect_stream_leak"):
+        return
+    records = [r for when in ("setup", "call", "teardown") for r in caplog.get_records(when)]
+    leaks = [r.getMessage() for r in records if LEAKED_STREAM_WARNING in r.getMessage()]
+    assert not leaks, "ZMQStream leak detected:\n" + "\n".join(leaks)
 
 
 mock_html = """

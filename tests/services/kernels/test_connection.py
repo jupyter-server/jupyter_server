@@ -13,7 +13,10 @@ from tornado import web
 from zmq.eventloop.zmqstream import ZMQStream
 
 from jupyter_server.serverapp import ServerApp
-from jupyter_server.services.kernels.connection.channels import ZMQChannelsWebsocketConnection
+from jupyter_server.services.kernels.connection.channels import (
+    LEAKED_STREAM_WARNING,
+    ZMQChannelsWebsocketConnection,
+)
 from jupyter_server.services.kernels.websocket import KernelWebsocketHandler
 from tests.utils import http_request
 
@@ -414,3 +417,21 @@ async def test_bad_kernel_info_reply_closes_channel(jp_serverapp: ServerApp) -> 
     assert conn._kernel_info_future.done()
     assert channel.closed()
     assert conn.kernel_info_channel is None
+
+
+@pytest.mark.expect_stream_leak
+async def test_leaked_stream_is_reported_and_closed(
+    jp_serverapp: ServerApp, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A stream the connection owns but nobody closed is warned about, then closed."""
+    app = jp_serverapp
+    km = app.kernel_manager
+    kernel_id = await km.start_kernel()
+    conn = _make_connection(app, km.get_kernel(kernel_id))
+    conn.create_stream()
+    leaked = conn._own_stream("forgotten", km.connect_shell(kernel_id))
+    conn.disconnect()
+    assert leaked.closed()
+    messages = [r.getMessage() for r in caplog.records if LEAKED_STREAM_WARNING in r.getMessage()]
+    assert len(messages) == 1
+    assert "forgotten" in messages[0] and kernel_id in messages[0]
