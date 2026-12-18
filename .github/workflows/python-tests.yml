@@ -6,6 +6,9 @@ on:
   schedule:
     - cron: "0 8 * * *"
 
+permissions:
+  contents: read
+
 defaults:
   run:
     shell: bash -eux {0}
@@ -48,10 +51,10 @@ jobs:
           sudo apt-get install xvfb x11-utils libxkbcommon-x11-0
       - name: Run the tests on posix
         if: ${{!startsWith(matrix.os, 'windows') }}
-        run: hatch run cov:test --cov-fail-under 75 || hatch -v run test:test --lf
+        run: hatch run cov:test --cov-fail-under 75
       - name: Run the tests on windows
         if: ${{ startsWith(matrix.os, 'windows') }}
-        run: hatch run cov:nowarn -s || hatch -v run cov:nowarn --lf
+        run: hatch run cov:nowarn -s
       - uses: jupyterlab/maintainer-tools/.github/actions/upload-coverage@v1
 
   test_docs:
@@ -119,29 +122,33 @@ jobs:
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: jupyterlab/maintainer-tools/.github/actions/base-setup@v1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: jupyterlab/maintainer-tools/.github/actions/base-setup@671111fac0b243881046be79ceaec7f7072f7089 # v1
         with:
           dependency_type: minimum
           python_package_manager: pip
       - name: Run the unit tests
         run: |
-          hatch -vv run test:nowarn || hatch -v run test:nowarn --lf
+          hatch -vv run test:nowarn
 
   test_prereleases:
     name: Test Prereleases
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-      - uses: jupyterlab/maintainer-tools/.github/actions/base-setup@v1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: jupyterlab/maintainer-tools/.github/actions/base-setup@671111fac0b243881046be79ceaec7f7072f7089 # v1
         with:
           dependency_type: pre
           python_package_manager: pip
           python_version: "3.15"
       - name: Run the tests
         run: |
-          hatch run test:nowarn || hatch -v run test:nowarn --lf
+          hatch run test:nowarn
 
   test_filesystems:
     name: Test remote file systems
@@ -182,14 +189,14 @@ jobs:
     name: Install from SDist and Test
     timeout-minutes: 20
     steps:
-      - uses: jupyterlab/maintainer-tools/.github/actions/base-setup@v1
+      - uses: jupyterlab/maintainer-tools/.github/actions/base-setup@671111fac0b243881046be79ceaec7f7072f7089 # v1
         with:
           python_package_manager: pip
           dependency_type: standard
-      - uses: jupyterlab/maintainer-tools/.github/actions/test-sdist@v1
+      - uses: jupyterlab/maintainer-tools/.github/actions/test-sdist@671111fac0b243881046be79ceaec7f7072f7089 # v1
         with:
           package_spec: -vv .
-          test_command: hatch run test:test || hatch -v run test:test --lf
+          test_command: hatch run test:test
 
   check_release:
     runs-on: ubuntu-latest

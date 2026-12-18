@@ -167,7 +167,11 @@ async def test_cull_connected(jp_fetch, jp_ws_fetch):
         kid, jp_fetch
     )  # connected, but code cell still running. Should not be culled
     assert not culled
-    culled = await get_cull_status(kid, jp_fetch)  # still connected, but idle... should be culled
+    # Still connected, but idle... should be culled. The cell sleeps CULL_TIMEOUT - 1 seconds
+    # *after* the kernel starts running it, and the kernel only becomes cullable CULL_TIMEOUT
+    # seconds after it stops being busy. On slow runners (Windows CI) the execute_request can
+    # be picked up seconds late, which exceeds the default window, so allow for a generous one.
+    culled = await get_cull_status(kid, jp_fetch, timeout=4 * CULL_TIMEOUT + CULL_INTERVAL)
     assert culled
     ws.close()
 
@@ -232,12 +236,10 @@ async def test_cull_dead(jp_fetch, jp_ws_fetch, jp_serverapp, jp_kernelspecs):
     assert culled
 
 
-async def get_cull_status(kid, jp_fetch):
+async def get_cull_status(kid, jp_fetch, timeout=CULL_TIMEOUT + CULL_INTERVAL):
     frequency = 0.5
     culled = False
-    for _ in range(
-        int((CULL_TIMEOUT + CULL_INTERVAL) / frequency)
-    ):  # Timeout + Interval will ensure cull
+    for _ in range(int(timeout / frequency)):  # Timeout + Interval will ensure cull
         try:
             r = await jp_fetch("api", "kernels", kid, method="GET")
             json.loads(r.body.decode())
