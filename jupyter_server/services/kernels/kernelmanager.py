@@ -480,6 +480,15 @@ class MappingKernelManager(MultiKernelManager):
         self._check_kernel_id(kernel_id)
         await self.pinned_superclass._async_restart_kernel(self, kernel_id, now=now)
         kernel = self.get_kernel(kernel_id)
+        # Re-establish activity watching if ports have changed. This must happen
+        # before the restart bookkeeping below: stop_watching_activity() runs any
+        # pending restart cleanup, which would cancel the timeout and close the
+        # channel of the restart we are about to set up, so the future never resolved.
+        # Re-establish activity watching if ports have changed...
+        if self._get_changed_ports(kernel_id) is not None:
+            self.stop_watching_activity(kernel_id)
+            self.execution_state = "starting"
+            self.start_watching_activity(kernel_id)
         # return a Future that will resolve when the kernel has successfully restarted
         channel = kernel.connect_shell()
         future: Future[Any] = Future()
@@ -516,11 +525,6 @@ class MappingKernelManager(MultiKernelManager):
         channel.on_recv(on_reply)  # type:ignore[operator]
         loop = IOLoop.current()
         timeout = loop.add_timeout(loop.time() + self.kernel_info_timeout, on_timeout)
-        # Re-establish activity watching if ports have changed...
-        if self._get_changed_ports(kernel_id) is not None:
-            self.stop_watching_activity(kernel_id)
-            self.execution_state = "starting"
-            self.start_watching_activity(kernel_id)
         return future
 
     restart_kernel = _async_restart_kernel
