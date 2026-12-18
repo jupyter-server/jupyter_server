@@ -105,10 +105,12 @@ test = "python -m pytest -vv {args}"
 nowarn = "test -W default {args}"
 
 [tool.hatch.envs.typing]
-dependencies = [ "pre-commit"]
-detached = true
+# Installs the project (and its runtime dependencies) so mypy sees the same
+# dependency set as the package; no duplicated list in .pre-commit-config.yaml.
+features = ["test"]
+dependencies = ["mypy==2.5.0", "types-Send2Trash"]
 [tool.hatch.envs.typing.scripts]
-test = "pre-commit run --all-files --hook-stage manual mypy"
+test = "mypy jupyter_server"
 
 [tool.hatch.envs.cov]
 features = ["test"]
@@ -249,6 +251,8 @@ ignore = ["W002"]
 ignore = [
   "GH102", # auto-cancel
   "PC111", # blacken-docs
+  "PC140", # type checker: mypy runs via the hatch `typing` env, not pre-commit
   "PP006", # dependency-group, not ready yet
   "PP304", # pytest log_level (breaks tests)
+  "SEC001", # zizmor: being added in a separate PR
 ]
