@@ -5,9 +5,11 @@ import os
 os.environ["JUPYTER_PLATFORM_DIRS"] = "1"
 # isort: on
 
+import jupyter_core
 import pytest
 from nbformat import writes
 from nbformat.v4 import new_notebook
+from packaging.version import Version
 
 from tests.extension.mockextensions.app import MockExtensionApp
 
@@ -90,6 +92,30 @@ def config_file(jp_config_dir):
 def jp_mockextension_cleanup():
     yield
     MockExtensionApp.clear_instance()
+
+
+@pytest.fixture(autouse=True)
+def jp_reset_dead_run_sync_runners():
+    """Drop jupyter_core ``run_sync`` runners whose background loop has died.
+
+    ``run_sync`` caches one background-thread runner per calling thread. If a test
+    kills that runner's loop (e.g. WinError 10038 in ``select`` when a kernel
+    websocket is closed on Windows), every later ``run_sync`` call in the session
+    fails with "Event loop is closed". Discard dead runners so one test cannot
+    poison the others.
+    """
+    yield
+    # TODO: remove once the minimum jupyter_core includes the runner recovery fix
+    # (assumed to ship in 5.10). `_runner_map` exists since jupyter_core 5.1.
+    version = Version(jupyter_core.__version__)
+    if not Version("5.1") <= version < Version("5.10"):
+        return
+    from jupyter_core.utils import _runner_map
+
+    for name, runner in list(_runner_map.items()):
+        loop = getattr(runner, "_TaskRunner__io_loop", None)
+        if loop is not None and (loop.is_closed() or not loop.is_running()):
+            _runner_map.pop(name, None)
 
 
 @pytest.fixture

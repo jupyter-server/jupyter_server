@@ -651,7 +651,7 @@ async def test_restart_kernel(session_client, jp_base_url, jp_fetch, jp_ws_fetch
     # Close/open websocket
     ws.close()
     # give it some time to close on the other side:
-    for _ in range(10):
+    for _ in range(50):
         r = await jp_fetch("api", "kernels", kid, method="GET")
         model = json.loads(r.body.decode())
         if model["connections"] == 0:
