@@ -1,3 +1,4 @@
+import asyncio
 import errno
 import getpass
 import json
@@ -5,6 +6,7 @@ import logging
 import os
 import pathlib
 import sys
+import types
 import warnings
 from unittest.mock import MagicMock, patch
 
@@ -871,3 +873,156 @@ def test_bind_http_server_eaddrinuse_exits_cleanly(jp_configurable_serverapp):
         with patch.object(app, "exit") as mock_exit:
             app._bind_http_server()
             mock_exit.assert_called_once_with(1)
+
+
+def test_init_asyncio_patch_skips_deprecated_policies_on_python_314():
+    """Python >= 3.14 must not import or call deprecated asyncio policy APIs on Windows."""
+    fake_asyncio = types.ModuleType("asyncio")
+
+    def fail_getattr(name: str):
+        raise AssertionError(f"unexpected asyncio.{name} access on Python 3.14+")
+
+    fake_asyncio.__getattr__ = fail_getattr  # type: ignore[method-assign]
+
+    with (
+        patch.object(sys, "platform", "win32"),
+        patch.object(sys, "version_info", (3, 14, 0, "final", 0)),
+        patch.dict(sys.modules, {"asyncio": fake_asyncio}),
+    ):
+        ServerApp._init_asyncio_patch()
+
+
+def test_init_ioloop_sets_selector_loop_on_python_314_without_policy():
+    """Python >= 3.14 configures SelectorEventLoop directly when no loop exists."""
+    ServerApp.clear_instance()
+    created_loops: list[asyncio.AbstractEventLoop] = []
+    mock_io_loop = MagicMock()
+
+    def record_set_loop(loop: asyncio.AbstractEventLoop) -> None:
+        created_loops.append(loop)
+
+    try:
+        app = ServerApp()
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(sys, "version_info", (3, 14, 0, "final", 0)),
+            patch(
+                "asyncio.get_event_loop_policy",
+                side_effect=AssertionError("deprecated get_event_loop_policy called"),
+                create=True,
+            ),
+            patch(
+                "asyncio.set_event_loop_policy",
+                side_effect=AssertionError("deprecated set_event_loop_policy called"),
+                create=True,
+            ),
+            patch("asyncio.get_running_loop", side_effect=RuntimeError("no running loop")),
+            patch("asyncio.get_event_loop", side_effect=RuntimeError("no current loop")),
+            patch("asyncio.set_event_loop", side_effect=record_set_loop),
+            patch("tornado.ioloop.IOLoop.current", return_value=mock_io_loop),
+        ):
+            app.init_ioloop()
+        assert len(created_loops) == 1
+        assert isinstance(created_loops[0], asyncio.SelectorEventLoop)
+        assert app.io_loop is mock_io_loop
+    finally:
+        for loop in created_loops:
+            loop.close()
+        ServerApp.clear_instance()
+
+
+def test_init_asyncio_patch_sets_selector_policy_before_python_314():
+    """Python < 3.14 still prefers WindowsSelectorEventLoopPolicy when Proactor is active."""
+    fake_proactor_cls = type("WindowsProactorEventLoopPolicy", (), {})
+    fake_selector_cls = type("WindowsSelectorEventLoopPolicy", (), {})
+    fake_proactor = fake_proactor_cls()
+    mock_set_policy = MagicMock()
+
+    fake_asyncio = types.ModuleType("asyncio")
+    fake_asyncio.WindowsProactorEventLoopPolicy = fake_proactor_cls  # type: ignore[attr-defined]
+    fake_asyncio.WindowsSelectorEventLoopPolicy = fake_selector_cls  # type: ignore[attr-defined]
+    fake_asyncio.get_event_loop_policy = MagicMock(return_value=fake_proactor)  # type: ignore[attr-defined]
+    fake_asyncio.set_event_loop_policy = mock_set_policy  # type: ignore[attr-defined]
+
+    with (
+        patch.object(sys, "platform", "win32"),
+        patch.object(sys, "version_info", (3, 13, 0, "final", 0)),
+        patch.dict(sys.modules, {"asyncio": fake_asyncio}),
+    ):
+        ServerApp._init_asyncio_patch()
+        mock_set_policy.assert_called_once()
+        assert isinstance(mock_set_policy.call_args[0][0], fake_selector_cls)
+
+
+def test_init_ioloop_preserves_existing_loop_on_python_314():
+    """Python >= 3.14 preserves an existing running loop in init_ioloop."""
+    ServerApp.clear_instance()
+    mock_io_loop = MagicMock()
+    try:
+        app = ServerApp()
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(sys, "version_info", (3, 14, 0, "final", 0)),
+            patch("asyncio.get_running_loop", return_value=MagicMock()),
+            patch("asyncio.set_event_loop") as mock_set_loop,
+            patch("tornado.ioloop.IOLoop.current", return_value=mock_io_loop),
+        ):
+            app.init_ioloop()
+        mock_set_loop.assert_not_called()
+        assert app.io_loop is mock_io_loop
+    finally:
+        ServerApp.clear_instance()
+
+
+def test_init_ioloop_preserves_open_current_loop_on_python_314():
+    """Python >= 3.14 preserves an open non-running current loop in init_ioloop."""
+    ServerApp.clear_instance()
+    mock_io_loop = MagicMock()
+    existing_loop = MagicMock()
+    existing_loop.is_closed.return_value = False
+    try:
+        app = ServerApp()
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(sys, "version_info", (3, 14, 0, "final", 0)),
+            patch("asyncio.get_running_loop", side_effect=RuntimeError("no running loop")),
+            patch("asyncio.get_event_loop", return_value=existing_loop),
+            patch("asyncio.set_event_loop") as mock_set_loop,
+            patch("tornado.ioloop.IOLoop.current", return_value=mock_io_loop),
+        ):
+            app.init_ioloop()
+        mock_set_loop.assert_not_called()
+        assert app.io_loop is mock_io_loop
+    finally:
+        ServerApp.clear_instance()
+
+
+def test_init_ioloop_replaces_closed_loop_on_python_314():
+    """Python >= 3.14 replaces a closed current loop with SelectorEventLoop in init_ioloop."""
+    ServerApp.clear_instance()
+    created_loops: list[asyncio.AbstractEventLoop] = []
+    mock_io_loop = MagicMock()
+    closed_loop = MagicMock()
+    closed_loop.is_closed.return_value = True
+
+    def record_set_loop(loop: asyncio.AbstractEventLoop) -> None:
+        created_loops.append(loop)
+
+    try:
+        app = ServerApp()
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(sys, "version_info", (3, 14, 0, "final", 0)),
+            patch("asyncio.get_running_loop", side_effect=RuntimeError("no running loop")),
+            patch("asyncio.get_event_loop", return_value=closed_loop),
+            patch("asyncio.set_event_loop", side_effect=record_set_loop),
+            patch("tornado.ioloop.IOLoop.current", return_value=mock_io_loop),
+        ):
+            app.init_ioloop()
+        assert len(created_loops) == 1
+        assert isinstance(created_loops[0], asyncio.SelectorEventLoop)
+        assert app.io_loop is mock_io_loop
+    finally:
+        for loop in created_loops:
+            loop.close()
+        ServerApp.clear_instance()

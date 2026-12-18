@@ -2800,7 +2800,9 @@ class ServerApp(JupyterApp):
         at least until asyncio adds *_reader methods
         to proactor.
         """
-        if sys.platform.startswith("win"):
+        # Policy APIs are deprecated in Python 3.14 and scheduled for removal in 3.16;
+        # init_ioloop configures SelectorEventLoop directly on 3.14+.
+        if sys.platform.startswith("win") and sys.version_info < (3, 14):
             import asyncio
 
             try:
@@ -3263,6 +3265,22 @@ class ServerApp(JupyterApp):
 
     def init_ioloop(self) -> None:
         """init self.io_loop so that an extension can use it by io_loop.call_later() to create background tasks"""
+        if sys.platform.startswith("win") and sys.version_info >= (3, 14):
+            import asyncio
+
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                try:
+                    loop = asyncio.get_event_loop()
+                except RuntimeError:
+                    should_set_loop = True
+                else:
+                    should_set_loop = loop.is_closed()
+                if should_set_loop:
+                    # Prefer SelectorEventLoop over ProactorEventLoop for tornado + pyzmq
+                    # without relying on deprecated asyncio policy APIs.
+                    asyncio.set_event_loop(asyncio.SelectorEventLoop())
         self.io_loop = ioloop.IOLoop.current()
 
     async def _post_start(self):
