@@ -122,6 +122,9 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
 
     session_key = Unicode("")
 
+    # set once disconnect() has run; lets in-flight nudges stop early
+    _disconnected = Bool(False)
+
     _iopub_window_msg_count = Int()
     _iopub_window_byte_count = Int()
     _iopub_msgs_exceeded = Bool(False)
@@ -222,7 +225,9 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
                 shell_channel.close()
             if not control_channel.closed():
                 control_channel.close()
-            if not iopub_channel.closed():
+            if not iopub_channel.closed() and not self._disconnected:
+                # (after a disconnect the iopub stream may belong to the
+                # kernel manager's message buffer; leave its callback alone)
                 iopub_channel.stop_on_recv()
 
         # trigger cleanup when both message futures are resolved
@@ -259,6 +264,13 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
         def nudge(count):
             """Nudge the kernel."""
             count += 1
+            # The websocket went away (iopub closed, or handed to the kernel
+            # manager's buffer): nobody is waiting for this nudge anymore.
+            if self._disconnected or iopub_channel.closed():
+                self.log.debug("Nudge: cancelling on closed connection: %s", self.kernel_id)
+                finish()
+                return
+
             # check for stopped kernel
             if self.kernel_id not in self.multi_kernel_manager:
                 self.log.debug("Nudge: cancelling on stopped kernel: %s", self.kernel_id)
@@ -460,6 +472,7 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
 
     def disconnect(self):
         """Handle a disconnect."""
+        self._disconnected = True
         # Decrement the connection counter first, before any work that can
         # block the event loop (zmq channel close can stall on LINGER when
         # the peer is gone, especially on Windows). The counter conceptually

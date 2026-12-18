@@ -259,3 +259,36 @@ async def test_disconnect_resolves_orphaned_kernel_info_future(jp_serverapp: Ser
     conn2.session.key = kernel.session.key
     conn2.kernel_info_timeout = 0.2
     await asyncio.wait_for(asyncio.wrap_future(conn2.request_kernel_info()), timeout=1.0)
+
+
+@pytest.mark.parametrize("buffer_offline_messages", [True, False])
+async def test_nudge_stops_when_disconnected_mid_nudge(
+    jp_serverapp: ServerApp, buffer_offline_messages: bool
+) -> None:
+    """Closing the websocket right after connect() must not leave the
+    transient shell/control streams of nudge() open until kernel_info_timeout."""
+    app = jp_serverapp
+    km = app.kernel_manager
+    km.buffer_offline_messages = buffer_offline_messages
+    kernel_id = await km.start_kernel()
+    kernel = km.get_kernel(kernel_id)
+    await asyncio.sleep(1)
+
+    conn = _make_connection(app, kernel, timeout=30)
+    conn.session_key = f"{kernel_id}:{conn.session.session}"
+    created: list = []
+    orig_init = ZMQStream.__init__
+
+    def tracking_init(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        created.append(self)
+
+    with patch.object(ZMQStream, "__init__", tracking_init):
+        conn.connect()
+        conn.disconnect()
+        await asyncio.sleep(1)
+
+    transient = [s for s in created if getattr(s, "channel", None) is None]
+    assert len(transient) == 2
+    assert all(s.closed() for s in transient)
+    km.stop_buffering(kernel_id)
