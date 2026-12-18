@@ -67,6 +67,7 @@ test = [
     'flaky'
 ]
 docs = [
+    "intersphinx_registry",
     "ipykernel",
     "jinja2",
     "jupyter_client",
