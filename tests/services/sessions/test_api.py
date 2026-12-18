@@ -606,9 +606,10 @@ async def test_modify_kernel_id(session_client, jp_fetch, jp_serverapp, session_
 
 
 @pytest.mark.xfail(
-    os.name == "nt",
-    reason="Flaky on Windows: server-side websocket close detection is intermittently"
-    " too slow after a port-changing kernel restart, leaving the connection counter at 1.",
+    reason="Flaky: the first websocket open can fail with tornado's 'fd N added twice'"
+    " (a stale ZMQStream handler for a recycled fd), leaving the connection counter at 1."
+    " On Windows, close detection is also intermittently too slow after a port-changing"
+    " kernel restart.",
     strict=False,
 )
 @pytest.mark.timeout(TEST_TIMEOUT)
