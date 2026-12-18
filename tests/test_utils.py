@@ -1,3 +1,4 @@
+import json
 import os
 import socket
 import subprocess
@@ -98,6 +99,26 @@ def test_check_version():
     assert check_version("1.0.2", "1.0.1")
     assert not check_version("1.0.0", "1.0.1")
     assert check_version(1.0, "1.0.1")  # type:ignore[arg-type]
+
+
+def test_list_running_servers_without_server_app(tmp_path):
+    """Discover a single local server record without importing ServerApp."""
+    info = {"pid": os.getpid(), "port": 8888}
+    (tmp_path / f"jpserver-{info['pid']}.json").write_text(json.dumps(info), encoding="utf-8")
+    script = (
+        "import json, sys; "
+        "from jupyter_server.utils import list_running_servers; "
+        "assert 'jupyter_server.serverapp' not in sys.modules; "
+        "print(json.dumps(list(list_running_servers(sys.argv[1]))))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=30,
+    )
+    assert json.loads(result.stdout) == [info]
 
 
 def test_check_pid():
