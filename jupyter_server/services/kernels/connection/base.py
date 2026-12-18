@@ -161,8 +161,8 @@ class BaseKernelWebsocketConnection(LoggingConfigurable):
 
     websocket_handler = Instance(WebSocketHandler)
 
-    async def connect(self):
-        """Handle a connect."""
+    def connect(self) -> Any:
+        """Handle a connect (subclasses may be async or return a Future)."""
         raise NotImplementedError
 
     async def disconnect(self):
