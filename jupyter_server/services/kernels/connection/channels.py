@@ -462,6 +462,8 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
                 for stream in self.channels.values():
                     if not stream.closed():
                         stream.close()
+                # closed streams must not be handed to the buffering machinery
+                self.channels = {}
                 self.disconnect()
                 return None
 

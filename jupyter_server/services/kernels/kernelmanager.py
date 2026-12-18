@@ -438,7 +438,7 @@ class MappingKernelManager(MultiKernelManager):
         buffer_info = self._kernel_buffers.pop(kernel_id)
         # close buffering streams
         for stream in buffer_info["channels"].values():
-            if not stream.socket.closed:
+            if not stream.closed():
                 stream.on_recv(None)
                 stream.close()
 

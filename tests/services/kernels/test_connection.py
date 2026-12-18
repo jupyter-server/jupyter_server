@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from jupyter_client.jsonutil import json_clean, json_default
 from jupyter_client.session import Session
+from tornado import web
 from zmq.eventloop.zmqstream import ZMQStream
 
 from jupyter_server.serverapp import ServerApp
@@ -341,3 +342,28 @@ async def test_create_stream_failure_leaves_no_streams(jp_serverapp: ServerApp) 
         conn.disconnect()  # used to raise KeyError
     assert km._kernel_connections[kernel_id] == 0
     assert kernel_id not in km._kernel_buffers
+
+
+async def test_connect_http_error_leaves_nothing_to_buffer(jp_serverapp: ServerApp) -> None:
+    """connect() failing with an HTTPError closes its streams; they must not be
+    buffered, or stop_buffering() later trips over the closed streams."""
+    app = jp_serverapp
+    km = app.kernel_manager
+    kernel_id = await km.start_kernel()
+    kernel = km.get_kernel(kernel_id)
+    conn = _make_connection(app, kernel)
+    conn.session_key = f"{kernel_id}:{conn.session.session}"
+    with patch.object(conn, "nudge", side_effect=web.HTTPError(500)):
+        assert conn.connect() is None
+    assert all(s.closed() for s in conn.channels.values())
+    assert kernel_id not in km._kernel_buffers
+    km.stop_buffering(kernel_id)
+
+
+async def test_stop_buffering_tolerates_closed_streams(jp_serverapp: ServerApp) -> None:
+    km = jp_serverapp.kernel_manager
+    kernel_id = await km.start_kernel()
+    stream = km.connect_iopub(kernel_id)
+    km.start_buffering(kernel_id, "key", {"iopub": stream})
+    stream.close()  # closed behind the buffer's back
+    km.stop_buffering(kernel_id)  # used to raise AttributeError
