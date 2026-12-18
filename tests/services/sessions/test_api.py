@@ -398,6 +398,13 @@ async def test_create_with_client_supplied_kernel_id(
     """A client-supplied ``kernel.id`` for a kernel that doesn't exist yet
     should cause the server to register the new kernel at that exact id.
     """
+    if os.name == "nt" and not isinstance(jp_serverapp.kernel_manager, AsyncMappingKernelManager):
+        # Closing the kernel websocket under the synchronous MappingKernelManager kills
+        # jupyter_core's `run_sync` runner thread on Windows (WinError 10038 in select),
+        # after which every later `run_sync` call in the session fails with
+        # "Event loop is closed".
+        # See https://github.com/jupyter-server/jupyter_server/pull/1771
+        pytest.skip("Poisons later tests on Windows with the synchronous MappingKernelManager")
     supplied_kernel_id = "12345678-1234-5678-1234-567812345678"
 
     resp = await session_client.create("foo/nb1.ipynb", kernel_id=supplied_kernel_id)
