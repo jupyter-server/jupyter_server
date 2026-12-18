@@ -402,3 +402,15 @@ async def test_disconnect_without_connect_keeps_connection_count(jp_serverapp: S
     assert km._kernel_connections[kernel_id] == 1
     conn.disconnect()
     assert km._kernel_connections[kernel_id] == 1
+
+
+async def test_bad_kernel_info_reply_closes_channel(jp_serverapp: ServerApp) -> None:
+    app = jp_serverapp
+    km = app.kernel_manager
+    kernel_id = await km.start_kernel()
+    conn = _make_connection(app, km.get_kernel(kernel_id))
+    channel = conn.kernel_info_channel = km.connect_shell(kernel_id)
+    conn._handle_kernel_info_reply([b"<IDS|MSG>", b"badsig", b"a", b"b", b"c", b"d"])
+    assert conn._kernel_info_future.done()
+    assert channel.closed()
+    assert conn.kernel_info_channel is None

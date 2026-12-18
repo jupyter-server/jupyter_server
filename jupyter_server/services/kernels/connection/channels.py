@@ -730,8 +730,8 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
             msg = self.session.deserialize(msg)
         except BaseException:
             self.log.error("Bad kernel_info reply", exc_info=True)
-            self._kernel_info_future.set_result({})
-            return
+            if not self._kernel_info_future.done():
+                self._kernel_info_future.set_result({})
         else:
             info = msg["content"]
             self.log.debug("Received kernel info: %s", info)
