@@ -189,3 +189,33 @@ async def test_token_cookie_user_id(jp_serverapp, jp_fetch):
     resp = await jp_fetch("/api/me")
     user_id3 = json.loads(resp.body.decode("utf8"))
     assert user_id["identity"] != user_id3["identity"]
+
+
+async def test_first_request_sets_xsrf_cookie(
+    jp_serverapp, http_server_client, jp_base_url, login_headers
+):
+    token = jp_serverapp.identity_provider.token
+    # first request to an API endpoint with the token sets both the login
+    # cookie and the _xsrf cookie
+    resp = await http_server_client.fetch(
+        url_concat(url_path_join(jp_base_url, "api/contents"), {"token": token}),
+        headers=login_headers,
+    )
+    cookies = {}
+    for header in resp.headers.get_list("Set-Cookie"):
+        cookies.update(parse_cookie(header.split(";", 1)[0]))
+    assert "_xsrf" in cookies
+    assert any(name.startswith("username-") for name in cookies)
+
+    # cookies from the first request can be used for a cookie-authenticated
+    # non-GET request, which requires the XSRF token
+    cookie_header = "; ".join(f"{name}={value}" for name, value in cookies.items())
+    headers = {"Cookie": cookie_header, "X-XSRFToken": cookies["_xsrf"]}
+    headers.update(login_headers)
+    put_resp = await http_server_client.fetch(
+        url_path_join(jp_base_url, "api/contents/test_xsrf.txt"),
+        method="PUT",
+        body=json.dumps({"type": "file", "format": "text", "content": "hello"}),
+        headers=headers,
+    )
+    assert put_resp.code == 201

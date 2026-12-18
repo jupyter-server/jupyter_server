@@ -398,6 +398,12 @@ class IdentityProvider(LoggingConfigurable):
         cookie_options.setdefault("path", handler.base_url)  # type:ignore[attr-defined]
         cookie_name = self.get_cookie_name(handler)
         handler.set_secure_cookie(cookie_name, self.user_to_cookie(user), **cookie_options)
+        # Set the XSRF cookie along with the login cookie.
+        # Tornado only sets the XSRF cookie when xsrf_token is accessed,
+        # which doesn't happen on API requests that don't render a template.
+        # current_user must be set first so xsrf_token sees an authenticated user.
+        handler.current_user = handler._jupyter_current_user = user  # type:ignore[attr-defined]
+        handler.xsrf_token  # noqa: B018
 
     def _force_clear_cookie(
         self, handler: web.RequestHandler, name: str, path: str = "/", domain: str | None = None
