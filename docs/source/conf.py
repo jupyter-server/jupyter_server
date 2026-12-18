@@ -16,6 +16,8 @@ import sys
 
 HERE = osp.abspath(osp.dirname(__file__))
 sys.path.insert(0, osp.join(HERE, "..", ""))
+from intersphinx_registry import get_intersphinx_mapping
+
 from jupyter_server._version import version_info
 
 # -- General configuration ------------------------------------------------
@@ -340,15 +342,17 @@ texinfo_documents = [
 # If true, do not generate a @detailmenu in the "Top" node's menu.
 # texinfo_no_detailmenu = False
 
-intersphinx_mapping = {
-    "python": ("https://docs.python.org/", None),
-    "ipython": ("https://ipython.readthedocs.io/en/stable/", None),
-    "nbconvert": ("https://nbconvert.readthedocs.io/en/stable/", None),
-    "nbformat": ("https://nbformat.readthedocs.io/en/stable/", None),
-    "jupyter_core": ("https://jupyter-core.readthedocs.io/en/stable/", None),
-    "tornado": ("https://www.tornadoweb.org/en/stable/", None),
-    "traitlets": ("https://traitlets.readthedocs.io/en/stable/", None),
-}
+intersphinx_mapping = get_intersphinx_mapping(
+    packages={
+        "python",
+        "ipython",
+        "nbconvert",
+        "nbformat",
+        "jupyter_core",
+        "tornado",
+        "traitlets",
+    }
+)
 
 spelling_lang = "en_US"
 spelling_word_list_filename = "spelling_wordlist.txt"
