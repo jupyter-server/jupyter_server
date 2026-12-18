@@ -572,3 +572,21 @@ async def test_connection(jp_fetch, jp_ws_fetch, jp_http_port, jp_auth_header):
     r = await jp_fetch("api", "kernels", kid, method="GET")
     model = json.loads(r.body.decode())
     assert model["connections"] == 0
+
+
+async def test_streams_use_serving_loop(jp_fetch, jp_ws_fetch, jp_serverapp):
+    """ZMQ streams must be created on the loop serving the websocket.
+
+    A synchronous MappingKernelManager lazily picks up ``IOLoop.current()`` from
+    jupyter_core's ``run_sync`` runner thread; streams registered there are never
+    removed from that long-lived loop when their sockets are closed directly,
+    which later surfaces as ``ValueError: fd N added twice``.
+    """
+    r = await jp_fetch(
+        "api", "kernels", method="POST", body=json.dumps({"name": NATIVE_KERNEL_NAME})
+    )
+    kid = json.loads(r.body.decode())["id"]
+    ws = await jp_ws_fetch("api", "kernels", kid, "channels")
+    km = jp_serverapp.kernel_manager.get_kernel(kid)
+    assert km.loop.asyncio_loop is asyncio.get_running_loop()
+    ws.close()

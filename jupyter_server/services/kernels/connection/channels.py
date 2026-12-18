@@ -324,8 +324,26 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
         ):  # only update open sessions if kernel is actively managed
             self._open_sessions[self.session_key] = self.websocket_handler
 
+    def _bind_kernel_manager_loop(self):
+        """Make the kernel manager create its ZMQ streams on the running loop.
+
+        ``IOLoopKernelManager.loop`` is a lazy default (``IOLoop.current()``).
+        With a synchronous ``MappingKernelManager`` it is first evaluated while
+        the kernel is started through ``run_sync``, i.e. in jupyter_core's
+        background "runner" thread, so every stream (and its fd handler) is
+        registered on that long-lived loop instead of the loop serving this
+        websocket. Sockets that are closed without ``stream.close()`` then leave
+        stale handlers behind on the runner loop, and a recycled fd raises
+        ``ValueError: fd N added twice`` on the next ``ZMQStream`` creation.
+        """
+        km = self.kernel_manager
+        loop = IOLoop.current()
+        if getattr(km, "loop", loop) is not loop and hasattr(km, "loop"):
+            km.loop = loop
+
     async def prepare(self):
         """Prepare a kernel connection."""
+        self._bind_kernel_manager_loop()
         # check session collision:
         await self._register_session()
         # then request kernel info, waiting up to a certain time before giving up.
