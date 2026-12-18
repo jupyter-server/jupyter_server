@@ -106,13 +106,23 @@ class ContentsHandler(ContentsAPIHandler):
             self.set_header("Location", location)
         self.set_header("Last-Modified", model["last_modified"])
         self.set_header("Content-Type", "application/json")
-        self.finish(json.dumps(model, default=json_default))
+        if self.request.method == "HEAD":
+            # Omit Content-Length and ETag rather than calculating them from a metadata-only model.
+            self.flush()
+            self.finish()
+        else:
+            self.finish(json.dumps(model, default=json_default))
 
     async def _finish_error(self, code, message):
         """Finish a JSON request with an error code and descriptive message"""
         self.set_status(code)
         self.write(message)
         await self.finish()
+
+    @web.authenticated
+    async def head(self, path=""):  # type: ignore[override]
+        """Return the headers for a file or directory without a response body."""
+        await ensure_async(self.get(path))
 
     @web.authenticated
     @authorized
@@ -133,7 +143,8 @@ class ContentsHandler(ContentsAPIHandler):
         format = self.get_query_argument("format", default=None)
         if format not in {None, "text", "base64"}:
             raise web.HTTPError(400, "Format %r is invalid" % format)
-        content_str = self.get_query_argument("content", default="1")
+        default_content = "0" if self.request.method == "HEAD" else "1"
+        content_str = self.get_query_argument("content", default=default_content)
         if content_str not in {"0", "1"}:
             raise web.HTTPError(400, "Content %r is invalid" % content_str)
         content = int(content_str or "")

@@ -135,6 +135,23 @@ paths:
             $ref: "#/definitions/Contents"
         500:
           description: Model key error
+    head:
+      summary: Check whether a file or directory exists
+      description: Returns headers without a response body. Unlike GET, the content query parameter defaults to 0.
+      tags:
+        - contents
+      responses:
+        200:
+          description: File or directory found
+          headers:
+            Last-Modified:
+              description: Last modified date for file or directory
+              type: string
+              format: dateTime
+        400:
+          description: Bad request
+        404:
+          description: No item found
     post:
       summary: Create a new file in the specified path
       description: "A POST to /api/contents/path creates a New untitled, empty file or directory. A POST to /api/contents/path with body {'copy_from': '/path/to/OtherNotebook.ipynb'} creates a new copy of OtherNotebook in path."
