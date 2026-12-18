@@ -85,6 +85,16 @@ class ContentsAPIHandler(APIHandler):
 
     auth_resource = AUTH_RESOURCE
 
+    async def _check_checkpoint_path(self, path):
+        """Refuse checkpoint access to a hidden path.
+
+        Checkpoints read and write the file at ``path`` itself, so they have to
+        honor ``allow_hidden`` the way the contents endpoints below do.
+        """
+        cm = self.contents_manager
+        if not cm.allow_hidden and await ensure_async(cm.is_hidden(path)):
+            raise web.HTTPError(400, f"Cannot access checkpoints of hidden path {path!r}")
+
 
 class ContentsHandler(ContentsAPIHandler):
     """A contents handler."""
@@ -347,6 +357,7 @@ class CheckpointsHandler(ContentsAPIHandler):
     async def get(self, path=""):
         """get lists checkpoints for a file"""
         cm = self.contents_manager
+        await self._check_checkpoint_path(path)
         checkpoints = await ensure_async(cm.list_checkpoints(path))
         data = json.dumps(checkpoints, default=json_default)
         self.finish(data)
@@ -356,6 +367,7 @@ class CheckpointsHandler(ContentsAPIHandler):
     async def post(self, path=""):
         """post creates a new checkpoint"""
         cm = self.contents_manager
+        await self._check_checkpoint_path(path)
         checkpoint = await ensure_async(cm.create_checkpoint(path))
         data = json.dumps(checkpoint, default=json_default)
         location = url_path_join(
@@ -378,6 +390,7 @@ class ModifyCheckpointsHandler(ContentsAPIHandler):
     async def post(self, path, checkpoint_id):
         """post restores a file from a checkpoint"""
         cm = self.contents_manager
+        await self._check_checkpoint_path(path)
         await ensure_async(cm.restore_checkpoint(checkpoint_id, path))
         self.set_status(204)
         self.finish()
@@ -387,6 +400,7 @@ class ModifyCheckpointsHandler(ContentsAPIHandler):
     async def delete(self, path, checkpoint_id):
         """delete clears a checkpoint for a given file"""
         cm = self.contents_manager
+        await self._check_checkpoint_path(path)
         await ensure_async(cm.delete_checkpoint(checkpoint_id, path))
         self.set_status(204)
         self.finish()

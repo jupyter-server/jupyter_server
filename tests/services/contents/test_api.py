@@ -1041,6 +1041,30 @@ async def test_file_checkpoints(jp_fetch, contents):
     assert cps == []
 
 
+async def test_checkpoints_400_hidden(jp_fetch, contents, contents_dir):
+    hidden_dir = contents_dir / ".hidden"
+    hidden_dir.mkdir(parents=True, exist_ok=True)
+    hidden_dir.joinpath("secret.txt").write_text("in hidden dir", encoding="utf-8")
+    contents_dir.joinpath(".hidden.txt").write_text("hidden file", encoding="utf-8")
+
+    for path in [".hidden/secret.txt", ".hidden.txt"]:
+        for method, body in [("POST", b""), ("GET", None)]:
+            with pytest.raises(tornado.httpclient.HTTPClientError) as e:
+                await jp_fetch("api", "contents", path, "checkpoints", method=method, body=body)
+            assert expected_http_error(e, 400)
+
+        for method, body in [("POST", b""), ("DELETE", None)]:
+            with pytest.raises(tornado.httpclient.HTTPClientError) as e:
+                await jp_fetch(
+                    "api", "contents", path, "checkpoints", "checkpoint", method=method, body=body
+                )
+            assert expected_http_error(e, 400)
+
+    # no checkpoint directory was created next to either hidden path
+    assert not contents_dir.joinpath(".ipynb_checkpoints").exists()
+    assert not hidden_dir.joinpath(".ipynb_checkpoints").exists()
+
+
 async def test_trust(jp_fetch, contents):
     # It should be able to trust a notebook that exists
     for path in contents["notebooks"]:
