@@ -158,6 +158,12 @@ class LegacyLoginHandler(LoginFormHandler):
             cookie_options.setdefault("secure", True)
         cookie_options.setdefault("path", handler.base_url)
         handler.set_secure_cookie(handler.cookie_name, user_id, **cookie_options)
+        # Set the XSRF cookie along with the login cookie.
+        # Tornado only sets the XSRF cookie when xsrf_token is accessed,
+        # which doesn't happen on API requests that don't render a template.
+        # current_user must be set first so xsrf_token sees an authenticated user.
+        handler.current_user = handler._jupyter_current_user = user_id
+        handler.xsrf_token  # noqa: B018
         return user_id
 
     auth_header_pat = re.compile(r"token\s+(.+)", re.IGNORECASE)
