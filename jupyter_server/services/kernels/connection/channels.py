@@ -45,6 +45,11 @@ def _ensure_future(f):
         return f
 
 
+#: Prefix of the warning logged when a stream is found still open after its
+#: connection closed. The test-suite fails on it (see tests/conftest.py).
+LEAKED_STREAM_WARNING = "Leaked ZMQStream"
+
+
 class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
     """A Jupyter Server Websocket Connection"""
 
@@ -122,6 +127,14 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
 
     session_key = Unicode("")
 
+    # set once disconnect() has run; lets in-flight nudges stop early
+    _disconnected = Bool(False)
+    # True between notify_connect() and the matching notify_disconnect()
+    _counted = Bool(False)
+    # (name, stream) of every stream this connection created and still owns
+    # (not handed to the kernel manager's message buffer); see _close_leaked_streams
+    _owned_streams = List([])
+
     _iopub_window_msg_count = Int()
     _iopub_window_byte_count = Int()
     _iopub_msgs_exceeded = Bool(False)
@@ -147,13 +160,47 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
             protocol = None
         return protocol
 
+    def _own_stream(self, name, stream):
+        """Record a stream this connection must close by the time it is closed."""
+        self._owned_streams.append((name, stream))
+        return stream
+
+    def _close_leaked_streams(self, streams=None):
+        """Warn about, then close, streams that are still open.
+
+        Called once a connection (or a nudge) is finished: every stream it
+        owns should have been closed by then, so an open one is a leak. The
+        warning makes such leaks visible (the test-suite fails on it).
+        """
+        if streams is None:
+            streams = self._owned_streams
+        for name, stream in list(streams):
+            if stream is not None and not stream.closed():
+                self.log.warning(
+                    "%s: %r stream of kernel %s was still open after the connection closed;"
+                    " closing it.",
+                    LEAKED_STREAM_WARNING,
+                    name,
+                    self.kernel_id,
+                )
+                stream.close()
+
     def create_stream(self):
         """Create a stream."""
         identity = self.session.bsession
-        for channel in ("iopub", "shell", "control", "stdin"):
-            meth = getattr(self.kernel_manager, "connect_" + channel)
-            self.channels[channel] = stream = meth(identity=identity)
-            stream.channel = channel
+        try:
+            for channel in ("iopub", "shell", "control", "stdin"):
+                meth = getattr(self.kernel_manager, "connect_" + channel)
+                self.channels[channel] = stream = meth(identity=identity)
+                stream.channel = channel
+                self._own_stream(channel, stream)
+        except BaseException:
+            # don't leave a partial set of streams behind
+            for stream in self.channels.values():
+                if not stream.closed():
+                    stream.close()
+            self.channels = {}
+            raise
 
     def nudge(self) -> asyncio.Future[None]:
         """Nudge the zmq connections with kernel_info_requests
@@ -179,7 +226,11 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
         shell_channel = self.kernel_manager.connect_shell()
         # Use a transient control channel to prevent leaking
         # control responses to the front-end.
-        control_channel = self.kernel_manager.connect_control()
+        try:
+            control_channel = self.kernel_manager.connect_control()
+        except BaseException:
+            shell_channel.close()
+            raise
         # Snapshot of ports the transient channels above are bound to. If a
         # restart with newports happens mid-nudge, kernel_manager.ports will
         # change and we must abort: the channels are now connected to dead
@@ -222,11 +273,19 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
                 shell_channel.close()
             if not control_channel.closed():
                 control_channel.close()
-            if not iopub_channel.closed():
+            if not iopub_channel.closed() and not self._disconnected:
+                # (after a disconnect the iopub stream may belong to the
+                # kernel manager's message buffer; leave its callback alone)
                 iopub_channel.stop_on_recv()
 
         # trigger cleanup when both message futures are resolved
         all_done.add_done_callback(cleanup)
+        # the transient streams must be closed by now
+        all_done.add_done_callback(
+            lambda _: self._close_leaked_streams(
+                [("nudge-shell", shell_channel), ("nudge-control", control_channel)]
+            )
+        )
 
         def on_shell_reply(msg):
             """Handle nudge shell replies."""
@@ -259,6 +318,13 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
         def nudge(count):
             """Nudge the kernel."""
             count += 1
+            # The websocket went away (iopub closed, or handed to the kernel
+            # manager's buffer): nobody is waiting for this nudge anymore.
+            if self._disconnected or iopub_channel.closed():
+                self.log.debug("Nudge: cancelling on closed connection: %s", self.kernel_id)
+                finish()
+                return
+
             # check for stopped kernel
             if self.kernel_id not in self.multi_kernel_manager:
                 self.log.debug("Nudge: cancelling on stopped kernel: %s", self.kernel_id)
@@ -324,8 +390,26 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
         ):  # only update open sessions if kernel is actively managed
             self._open_sessions[self.session_key] = self.websocket_handler
 
+    def _bind_kernel_manager_loop(self):
+        """Make the kernel manager create its ZMQ streams on the running loop.
+
+        ``IOLoopKernelManager.loop`` is a lazy default (``IOLoop.current()``).
+        With a synchronous ``MappingKernelManager`` it is first evaluated while
+        the kernel is started through ``run_sync``, i.e. in jupyter_core's
+        background "runner" thread, so every stream (and its fd handler) is
+        registered on that long-lived loop instead of the loop serving this
+        websocket. Sockets that are closed without ``stream.close()`` then leave
+        stale handlers behind on the runner loop, and a recycled fd raises
+        ``ValueError: fd N added twice`` on the next ``ZMQStream`` creation.
+        """
+        km = self.kernel_manager
+        loop = IOLoop.current()
+        if getattr(km, "loop", loop) is not loop and hasattr(km, "loop"):
+            km.loop = loop
+
     async def prepare(self):
         """Prepare a kernel connection."""
+        self._bind_kernel_manager_loop()
         # check session collision:
         await self._register_session()
         # then request kernel info, waiting up to a certain time before giving up.
@@ -375,6 +459,7 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
         before relying on the connection being live.
         """
         self.multi_kernel_manager.notify_connect(self.kernel_id)
+        self._counted = True
 
         # on new connections, flush the message buffer
         buffer_info = self.multi_kernel_manager.get_buffer(self.kernel_id, self.session_key)
@@ -420,6 +505,8 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
                 for stream in self.channels.values():
                     if not stream.closed():
                         stream.close()
+                # closed streams must not be handed to the buffering machinery
+                self.channels = {}
                 self.disconnect()
                 return None
 
@@ -442,6 +529,7 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
 
     def disconnect(self):
         """Handle a disconnect."""
+        self._disconnected = True
         # Decrement the connection counter first, before any work that can
         # block the event loop (zmq channel close can stall on LINGER when
         # the peer is gone, especially on Windows). The counter conceptually
@@ -449,7 +537,12 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
         # notify_disconnect is internally guarded on _kernel_connections, so
         # it is safe to call even when the kernel was transiently removed
         # from the mkm (port-changing restart window).
-        self.multi_kernel_manager.notify_disconnect(self.kernel_id)
+        # disconnect() can run without connect() (client gone while still in
+        # prepare()) or twice (kernel_died + websocket close): only decrement
+        # for a connection that was counted.
+        if self._counted:
+            self._counted = False
+            self.multi_kernel_manager.notify_disconnect(self.kernel_id)
         self.log.debug("Websocket closed %s", self.session_key)
         # unregister myself as an open session (only if it's really me)
         if self._open_sessions.get(self.session_key) is self.websocket_handler:
@@ -487,15 +580,25 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
             )
 
             # start buffering instead of closing if this was the last connection
+            # (and there is something to buffer: connect() may have failed
+            # before the streams were created)
             if (
-                self.kernel_id in self.multi_kernel_manager._kernel_connections
+                self.channels
+                and self.kernel_id in self.multi_kernel_manager._kernel_connections
                 and self.multi_kernel_manager._kernel_connections[self.kernel_id] == 0
             ):
                 self.multi_kernel_manager.start_buffering(
                     self.kernel_id, self.session_key, self.channels
                 )
-                ZMQChannelsWebsocketConnection._open_sockets.remove(self)
-                self._close_future.set_result(None)
+                # these streams now belong to the kernel manager's buffer
+                handed_off = {id(s) for s in self.channels.values()}
+                self._owned_streams = [
+                    (n, s) for n, s in self._owned_streams if id(s) not in handed_off
+                ]
+                self._close_leaked_streams()
+                ZMQChannelsWebsocketConnection._open_sockets.discard(self)
+                if not self._close_future.done():
+                    self._close_future.set_result(None)
                 return
 
         # This method can be called twice, once by self.kernel_died and once
@@ -507,11 +610,10 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
                 stream.close()
 
         self.channels = {}
-        try:
-            ZMQChannelsWebsocketConnection._open_sockets.remove(self)
+        self._close_leaked_streams()
+        ZMQChannelsWebsocketConnection._open_sockets.discard(self)
+        if not self._close_future.done():
             self._close_future.set_result(None)
-        except Exception:
-            pass
 
     def handle_incoming_message(self, incoming_msg: str) -> None:
         """Handle incoming messages from Websocket to ZMQ Sockets."""
@@ -654,6 +756,7 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
             # This channel will be closed after the kernel_info reply is received.
             if self.kernel_info_channel is None:
                 self.kernel_info_channel = self.multi_kernel_manager.connect_shell(self.kernel_id)
+                self._own_stream("kernel_info", self.kernel_info_channel)
             assert self.kernel_info_channel is not None
             self.kernel_info_channel.on_recv(self._handle_kernel_info_reply)
             self.session.send(self.kernel_info_channel, "kernel_info_request")
@@ -675,8 +778,8 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
             msg = self.session.deserialize(msg)
         except BaseException:
             self.log.error("Bad kernel_info reply", exc_info=True)
-            self._kernel_info_future.set_result({})
-            return
+            if not self._kernel_info_future.done():
+                self._kernel_info_future.set_result({})
         else:
             info = msg["content"]
             self.log.debug("Received kernel info: %s", info)

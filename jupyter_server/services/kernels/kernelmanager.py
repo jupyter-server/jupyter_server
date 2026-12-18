@@ -206,6 +206,10 @@ class MappingKernelManager(MultiKernelManager):
     def _handle_kernel_died(self, kernel_id):
         """notice that a kernel died"""
         self.log.warning("Kernel %s died, removing from map.", kernel_id)
+        if kernel_id in self._kernels:
+            # release the activity stream and any message buffer
+            self.stop_watching_activity(kernel_id)
+            self.stop_buffering(kernel_id)
         self.remove_kernel(kernel_id)
 
     def cwd_for_path(self, path, **kwargs):
@@ -438,7 +442,7 @@ class MappingKernelManager(MultiKernelManager):
         buffer_info = self._kernel_buffers.pop(kernel_id)
         # close buffering streams
         for stream in buffer_info["channels"].values():
-            if not stream.socket.closed:
+            if not stream.closed():
                 stream.on_recv(None)
                 stream.close()
 
@@ -476,6 +480,15 @@ class MappingKernelManager(MultiKernelManager):
         self._check_kernel_id(kernel_id)
         await self.pinned_superclass._async_restart_kernel(self, kernel_id, now=now)
         kernel = self.get_kernel(kernel_id)
+        # Re-establish activity watching if ports have changed. This must happen
+        # before the restart bookkeeping below: stop_watching_activity() runs any
+        # pending restart cleanup, which would cancel the timeout and close the
+        # channel of the restart we are about to set up, so the future never resolved.
+        # Re-establish activity watching if ports have changed...
+        if self._get_changed_ports(kernel_id) is not None:
+            self.stop_watching_activity(kernel_id)
+            self.execution_state = "starting"
+            self.start_watching_activity(kernel_id)
         # return a Future that will resolve when the kernel has successfully restarted
         channel = kernel.connect_shell()
         future: Future[Any] = Future()
@@ -512,11 +525,6 @@ class MappingKernelManager(MultiKernelManager):
         channel.on_recv(on_reply)  # type:ignore[operator]
         loop = IOLoop.current()
         timeout = loop.add_timeout(loop.time() + self.kernel_info_timeout, on_timeout)
-        # Re-establish activity watching if ports have changed...
-        if self._get_changed_ports(kernel_id) is not None:
-            self.stop_watching_activity(kernel_id)
-            self.execution_state = "starting"
-            self.start_watching_activity(kernel_id)
         return future
 
     restart_kernel = _async_restart_kernel  # type: ignore[assignment]
@@ -661,7 +669,7 @@ class MappingKernelManager(MultiKernelManager):
         """Stop watching IOPub messages on a kernel for activity."""
         kernel = self._kernels[kernel_id]
         if getattr(kernel, "_activity_stream", None):
-            if not kernel._activity_stream.socket.closed:
+            if not kernel._activity_stream.closed():
                 kernel._activity_stream.close()
             kernel._activity_stream = None
         if getattr(kernel, "_pending_restart_cleanup", None):
