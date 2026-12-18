@@ -292,3 +292,22 @@ async def test_nudge_stops_when_disconnected_mid_nudge(
     assert len(transient) == 2
     assert all(s.closed() for s in transient)
     km.stop_buffering(kernel_id)
+
+
+async def test_nudge_closes_shell_when_connect_control_fails(jp_serverapp: ServerApp) -> None:
+    app = jp_serverapp
+    km = app.kernel_manager
+    kernel_id = await km.start_kernel()
+    kernel = km.get_kernel(kernel_id)
+    conn = _make_connection(app, kernel)
+    conn.create_stream()
+    shell = km.connect_shell(kernel_id)
+    with (
+        patch.object(kernel, "connect_shell", return_value=shell),
+        patch.object(kernel, "connect_control", side_effect=OSError("boom")),
+        pytest.raises(OSError),
+    ):
+        conn.nudge()
+    assert shell.closed()
+    for s in conn.channels.values():
+        s.close()

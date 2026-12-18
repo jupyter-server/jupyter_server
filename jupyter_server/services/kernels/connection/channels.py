@@ -182,7 +182,11 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
         shell_channel = self.kernel_manager.connect_shell()
         # Use a transient control channel to prevent leaking
         # control responses to the front-end.
-        control_channel = self.kernel_manager.connect_control()
+        try:
+            control_channel = self.kernel_manager.connect_control()
+        except BaseException:
+            shell_channel.close()
+            raise
         # Snapshot of ports the transient channels above are bound to. If a
         # restart with newports happens mid-nudge, kernel_manager.ports will
         # change and we must abort: the channels are now connected to dead
