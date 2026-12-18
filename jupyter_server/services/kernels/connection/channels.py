@@ -124,6 +124,8 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
 
     # set once disconnect() has run; lets in-flight nudges stop early
     _disconnected = Bool(False)
+    # True between notify_connect() and the matching notify_disconnect()
+    _counted = Bool(False)
 
     _iopub_window_msg_count = Int()
     _iopub_window_byte_count = Int()
@@ -417,6 +419,7 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
         before relying on the connection being live.
         """
         self.multi_kernel_manager.notify_connect(self.kernel_id)
+        self._counted = True
 
         # on new connections, flush the message buffer
         buffer_info = self.multi_kernel_manager.get_buffer(self.kernel_id, self.session_key)
@@ -494,7 +497,12 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
         # notify_disconnect is internally guarded on _kernel_connections, so
         # it is safe to call even when the kernel was transiently removed
         # from the mkm (port-changing restart window).
-        self.multi_kernel_manager.notify_disconnect(self.kernel_id)
+        # disconnect() can run without connect() (client gone while still in
+        # prepare()) or twice (kernel_died + websocket close): only decrement
+        # for a connection that was counted.
+        if self._counted:
+            self._counted = False
+            self.multi_kernel_manager.notify_disconnect(self.kernel_id)
         self.log.debug("Websocket closed %s", self.session_key)
         # unregister myself as an open session (only if it's really me)
         if self._open_sessions.get(self.session_key) is self.websocket_handler:

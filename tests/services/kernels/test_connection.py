@@ -200,6 +200,7 @@ async def test_no_fd_leak_on_disconnect_with_orphaned_kernel_info_channel(
     conn.kernel_info_channel = km.connect_shell(kernel_id)
     ZMQChannelsWebsocketConnection._open_sockets.add(conn)
     km._kernel_connections[kernel_id] = 1
+    conn._counted = True
     conn.disconnect()
     gc.collect()
     await asyncio.sleep(1)
@@ -214,6 +215,7 @@ async def test_no_fd_leak_on_disconnect_with_orphaned_kernel_info_channel(
         ZMQChannelsWebsocketConnection._open_sockets.add(conn)
         # Natural single-tab flow: last connection disconnects -> start_buffering
         km._kernel_connections[kernel_id] = 1
+        conn._counted = True
         conn.disconnect()
 
     gc.collect()
@@ -249,6 +251,7 @@ async def test_disconnect_resolves_orphaned_kernel_info_future(jp_serverapp: Ser
     # disconnect() first decrements the connection count via
     # notify_disconnect(), so start at 1 to reach the == 0 branch.
     km._kernel_connections[kernel_id] = 1
+    conn1._counted = True
     ZMQChannelsWebsocketConnection._open_sockets.add(conn1)
     conn1.disconnect()
 
@@ -383,3 +386,19 @@ async def test_kernel_died_closes_activity_stream(jp_serverapp: ServerApp) -> No
     assert stream.closed()
     # a second call (kernel already gone) must be harmless
     km._handle_kernel_died(kernel_id)
+
+
+async def test_disconnect_without_connect_keeps_connection_count(jp_serverapp: ServerApp) -> None:
+    """The client can go away while the handler is still in prepare(); the
+    resulting disconnect() must not decrement a count it never incremented."""
+    app = jp_serverapp
+    km = app.kernel_manager
+    kernel_id = await km.start_kernel()
+    kernel = km.get_kernel(kernel_id)
+    conn = _make_connection(app, kernel)
+    conn.session_key = f"{kernel_id}:{conn.session.session}"
+    km._kernel_connections[kernel_id] = 1  # another, live connection
+    conn.disconnect()
+    assert km._kernel_connections[kernel_id] == 1
+    conn.disconnect()
+    assert km._kernel_connections[kernel_id] == 1
