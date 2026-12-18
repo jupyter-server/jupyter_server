@@ -476,6 +476,8 @@ class MappingKernelManager(MultiKernelManager):
         self._check_kernel_id(kernel_id)
         await self.pinned_superclass._async_restart_kernel(self, kernel_id, now=now)
         kernel = self.get_kernel(kernel_id)
+        # The old process may have been killed before it reported its final status.
+        kernel.execution_state = "starting"  # type:ignore[attr-defined]
         # return a Future that will resolve when the kernel has successfully restarted
         channel = kernel.connect_shell()
         future: Future[Any] = Future()
@@ -515,7 +517,6 @@ class MappingKernelManager(MultiKernelManager):
         # Re-establish activity watching if ports have changed...
         if self._get_changed_ports(kernel_id) is not None:
             self.stop_watching_activity(kernel_id)
-            self.execution_state = "starting"
             self.start_watching_activity(kernel_id)
         return future
 
