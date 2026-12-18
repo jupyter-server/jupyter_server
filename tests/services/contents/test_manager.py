@@ -1460,3 +1460,44 @@ def test_run_post_save_hook_error_message():
     with pytest.warns(DeprecationWarning), pytest.raises(HTTPError) as excinfo:
         cm.run_post_save_hook(model={}, os_path="notebook.ipynb")
     assert excinfo.value.log_message == "Unexpected error while running post hook save: boom"
+
+
+@pytest.mark.parametrize(
+    "invalid_path",
+    [
+        "note.txt:secret",
+        "report.txt.",
+        "trailing_space ",
+        "bad<name>.txt",
+        "bad?name.txt",
+        "CON",
+        "nul.txt",
+        "COM1.ipynb",
+        "subdir/note.txt:stream",
+        "bad_dir./file.txt",
+        "subdir\\CON",
+        "subdir\\nul.txt",
+        "subdir\\bad_dir.\\file.txt",
+    ],
+)
+async def test_windows_invalid_filenames_rejected(jp_contents_manager, monkeypatch, invalid_path):
+    """Reject filenames that are invalid on Windows with 400 Bad Request."""
+    cm = jp_contents_manager
+    src = await ensure_async(
+        cm.save({"type": "file", "format": "text", "content": "ok"}, "valid.txt")
+    )
+
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    with pytest.raises(HTTPError) as excinfo:
+        await ensure_async(
+            cm.save({"type": "file", "format": "text", "content": "data"}, invalid_path)
+        )
+    assert excinfo.value.status_code == 400
+
+    with pytest.raises(HTTPError) as excinfo:
+        await ensure_async(cm.rename_file(src["path"], invalid_path))
+    assert excinfo.value.status_code == 400
+
+    # Ensure no stripped file was created for trailing-dot paths
+    assert not os.path.exists(os.path.join(cm.root_dir, "report.txt"))

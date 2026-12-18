@@ -33,6 +33,7 @@ class LargeFileManager(FileContentsManager):
                 raise web.HTTPError(400, "No file content provided")
 
             os_path = self._get_os_path(path)
+            self._validate_os_path(path)
             if chunk == -1:
                 self.log.debug(f"Saving last chunk of file {os_path}")
             else:
@@ -105,6 +106,7 @@ class AsyncLargeFileManager(AsyncFileContentsManager):
                 raise web.HTTPError(400, "No file content provided")
 
             os_path = self._get_os_path(path)
+            self._validate_os_path(path)
             if chunk == -1:
                 self.log.debug(f"Saving last chunk of file {os_path}")
             else:
