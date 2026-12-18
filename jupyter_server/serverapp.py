@@ -9,6 +9,7 @@ import errno
 import gettext
 import hashlib
 import hmac
+import inspect
 import ipaddress
 import json
 import logging
@@ -34,6 +35,7 @@ from pathlib import Path
 import jupyter_client
 from jupyter_client.kernelspec import KernelSpecManager
 from jupyter_client.manager import KernelManager
+from jupyter_client.multikernelmanager import MultiKernelManager
 from jupyter_client.session import Session
 from jupyter_core.application import JupyterApp, base_aliases, base_flags
 from jupyter_core.paths import jupyter_runtime_dir
@@ -2918,7 +2920,21 @@ class ServerApp(JupyterApp):
             "Shutting down %d kernel", "Shutting down %d kernels", n_kernels
         )
         self.log.info(kernel_msg % n_kernels)
-        await ensure_async(self.kernel_manager.shutdown_all())
+        kernel_manager = self.kernel_manager
+        if (
+            not inspect.iscoroutinefunction(kernel_manager.shutdown_all)
+            and type(kernel_manager).shutdown_all is MultiKernelManager.shutdown_all
+        ):
+            # The synchronous ``shutdown_all`` is wrapped in jupyter_core's ``run_sync``,
+            # which (we are inside a running loop) executes it on a background runner
+            # thread. Each kernel's synchronous ``shutdown_kernel`` then nests a second
+            # ``run_sync`` from that runner thread, blocking the runner's loop while it
+            # waits on a third thread's loop. That nested handoff can hang forever
+            # (seen on Windows). Await the coroutine here instead, so kernels are shut
+            # down the same way as for a single ``DELETE /api/kernels/<id>`` request.
+            await kernel_manager._async_shutdown_all()
+        else:
+            await ensure_async(kernel_manager.shutdown_all())
 
     async def cleanup_extensions(self) -> None:
         """Call shutdown hooks in all extensions."""

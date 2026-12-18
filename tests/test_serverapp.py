@@ -871,3 +871,46 @@ def test_bind_http_server_eaddrinuse_exits_cleanly(jp_configurable_serverapp):
         with patch.object(app, "exit") as mock_exit:
             app._bind_http_server()
             mock_exit.assert_called_once_with(1)
+
+
+@pytest.mark.filterwarnings("ignore:The synchronous MappingKernelManager")
+@pytest.mark.parametrize(
+    "kernel_manager_class",
+    [
+        "jupyter_server.services.kernels.kernelmanager.MappingKernelManager",
+        "jupyter_server.services.kernels.kernelmanager.AsyncMappingKernelManager",
+    ],
+)
+async def test_cleanup_kernels_does_not_nest_run_sync(
+    jp_configurable_serverapp, kernel_manager_class, monkeypatch
+):
+    """Shutting down kernels must not nest ``run_sync`` runner threads.
+
+    With the synchronous ``MappingKernelManager``, ``shutdown_all`` used to run on a
+    jupyter_core runner thread, whose per-kernel synchronous ``shutdown_kernel`` then
+    handed off to a second runner thread while blocking the first runner's loop. That
+    nested wait hung forever in CI on Windows.
+    """
+    import threading
+
+    from jupyter_core.utils import _TaskRunner
+
+    app = jp_configurable_serverapp(kernel_manager_class=kernel_manager_class)
+    await app.kernel_manager.start_kernel()
+    assert len(app.kernel_manager.list_kernel_ids()) == 1
+
+    nested_callers = []
+    original_run = _TaskRunner.run
+
+    def recording_run(self, coro):
+        name = threading.current_thread().name
+        if name.endswith("runner"):
+            nested_callers.append(name)
+        return original_run(self, coro)
+
+    monkeypatch.setattr(_TaskRunner, "run", recording_run)
+
+    await app.cleanup_kernels()
+
+    assert app.kernel_manager.list_kernel_ids() == []
+    assert nested_callers == []
