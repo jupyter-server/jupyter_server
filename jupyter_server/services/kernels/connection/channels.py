@@ -153,10 +153,18 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
     def create_stream(self):
         """Create a stream."""
         identity = self.session.bsession
-        for channel in ("iopub", "shell", "control", "stdin"):
-            meth = getattr(self.kernel_manager, "connect_" + channel)
-            self.channels[channel] = stream = meth(identity=identity)
-            stream.channel = channel
+        try:
+            for channel in ("iopub", "shell", "control", "stdin"):
+                meth = getattr(self.kernel_manager, "connect_" + channel)
+                self.channels[channel] = stream = meth(identity=identity)
+                stream.channel = channel
+        except BaseException:
+            # don't leave a partial set of streams behind
+            for stream in self.channels.values():
+                if not stream.closed():
+                    stream.close()
+            self.channels = {}
+            raise
 
     def nudge(self) -> asyncio.Future[None]:
         """Nudge the zmq connections with kernel_info_requests
@@ -522,15 +530,19 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
             )
 
             # start buffering instead of closing if this was the last connection
+            # (and there is something to buffer: connect() may have failed
+            # before the streams were created)
             if (
-                self.kernel_id in self.multi_kernel_manager._kernel_connections
+                self.channels
+                and self.kernel_id in self.multi_kernel_manager._kernel_connections
                 and self.multi_kernel_manager._kernel_connections[self.kernel_id] == 0
             ):
                 self.multi_kernel_manager.start_buffering(
                     self.kernel_id, self.session_key, self.channels
                 )
-                ZMQChannelsWebsocketConnection._open_sockets.remove(self)
-                self._close_future.set_result(None)
+                ZMQChannelsWebsocketConnection._open_sockets.discard(self)
+                if not self._close_future.done():
+                    self._close_future.set_result(None)
                 return
 
         # This method can be called twice, once by self.kernel_died and once
@@ -542,11 +554,9 @@ class ZMQChannelsWebsocketConnection(BaseKernelWebsocketConnection):
                 stream.close()
 
         self.channels = {}
-        try:
-            ZMQChannelsWebsocketConnection._open_sockets.remove(self)
+        ZMQChannelsWebsocketConnection._open_sockets.discard(self)
+        if not self._close_future.done():
             self._close_future.set_result(None)
-        except Exception:
-            pass
 
     def handle_incoming_message(self, incoming_msg: str) -> None:
         """Handle incoming messages from Websocket to ZMQ Sockets."""

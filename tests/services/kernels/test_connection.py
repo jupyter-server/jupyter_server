@@ -311,3 +311,33 @@ async def test_nudge_closes_shell_when_connect_control_fails(jp_serverapp: Serve
     assert shell.closed()
     for s in conn.channels.values():
         s.close()
+
+
+async def test_create_stream_failure_leaves_no_streams(jp_serverapp: ServerApp) -> None:
+    """A failure part-way through create_stream() must close what was created,
+    and the following disconnect() must not raise."""
+    app = jp_serverapp
+    km = app.kernel_manager
+    kernel_id = await km.start_kernel()
+    kernel = km.get_kernel(kernel_id)
+    conn = _make_connection(app, kernel)
+    conn.session_key = f"{kernel_id}:{conn.session.session}"
+    created: list = []
+    orig_init = ZMQStream.__init__
+
+    def tracking_init(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        created.append(self)
+
+    with (
+        patch.object(ZMQStream, "__init__", tracking_init),
+        patch.object(kernel, "connect_stdin", side_effect=OSError("boom")),
+    ):
+        with pytest.raises(OSError):
+            conn.connect()
+        assert len(created) == 3
+        assert all(s.closed() for s in created)
+        assert conn.channels == {}
+        conn.disconnect()  # used to raise KeyError
+    assert km._kernel_connections[kernel_id] == 0
+    assert kernel_id not in km._kernel_buffers
