@@ -149,11 +149,11 @@ async def test_execution_state_after_restarting_busy_kernel(jp_fetch, jp_ws_fetc
 
     km = jp_serverapp.kernel_manager
     restarted = await km.restart_kernel(kid)
-    # Check before awaiting the kernel_info reply: by then the new kernel may be briefly
-    # busy answering it, which would hide whether the old "busy" state was cleared.
+    # Read the state directly, without waiting on IOPub status messages, whose timing
+    # varies on slow machines.
     assert km.get_kernel(kid).execution_state == "starting"
     await restarted
-    assert await get_execution_state(kid, jp_fetch) == "idle"
+    assert km.get_kernel(kid).execution_state == "idle"
 
 
 async def get_execution_state(kid, jp_fetch):

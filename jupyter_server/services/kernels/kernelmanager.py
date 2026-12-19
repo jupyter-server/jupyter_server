@@ -492,6 +492,10 @@ class MappingKernelManager(MultiKernelManager):
 
         def on_reply(msg):
             self.log.debug("Kernel info reply received: %s", kernel_id)
+            # The new kernel's status messages can be missed while IOPub reconnects,
+            # but a kernel that answers kernel_info is up and not executing anything.
+            if kernel.execution_state == "starting":
+                kernel.execution_state = "idle"
             finish()
             if not future.done():
                 future.set_result(msg)
