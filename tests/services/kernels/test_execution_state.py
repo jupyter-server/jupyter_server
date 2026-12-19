@@ -111,7 +111,7 @@ async def test_execution_state(jp_fetch, jp_ws_fetch):
     ws.close()
 
 
-async def test_execution_state_after_restarting_busy_kernel(jp_fetch, jp_ws_fetch):
+async def test_execution_state_after_restarting_busy_kernel(jp_fetch, jp_ws_fetch, jp_serverapp):
     r = await jp_fetch("api", "kernels", method="POST", allow_nonstandard_methods=True)
     kid = json.loads(r.body.decode())["id"]
 
@@ -147,11 +147,12 @@ async def test_execution_state_after_restarting_busy_kernel(jp_fetch, jp_ws_fetc
     await poll_for_parent_message_status(kid, message_id, "busy", ws)
     ws.close()
 
-    await jp_fetch("api", "kernels", kid, "restart", method="POST", allow_nonstandard_methods=True)
-    # Read the state at once: the new kernel's own status messages correct it later, but a
-    # websocket opened in between is not nudged while the state still says "busy".
-    r = await jp_fetch("api", "kernels", kid, method="GET")
-    assert json.loads(r.body.decode())["execution_state"] != "busy"
+    km = jp_serverapp.kernel_manager
+    restarted = await km.restart_kernel(kid)
+    # Check before awaiting the kernel_info reply: by then the new kernel may be briefly
+    # busy answering it, which would hide whether the old "busy" state was cleared.
+    assert km.get_kernel(kid).execution_state == "starting"
+    await restarted
     assert await get_execution_state(kid, jp_fetch) == "idle"
 
 
