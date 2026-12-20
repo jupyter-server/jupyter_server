@@ -1136,6 +1136,7 @@ async def test_created_timestamp(jp_contents_manager):
     info = os.stat(os_path)
     old_mtime = info.st_mtime - 10  # 10 seconds in the past
     os.utime(os_path, (info.st_atime, old_mtime))
+    model = await ensure_async(cm.get(path))
 
     model["content"] = "modified content"
     model["format"] = "text"
