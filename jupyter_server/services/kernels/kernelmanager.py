@@ -494,8 +494,8 @@ class MappingKernelManager(MultiKernelManager):
             self.log.debug("Kernel info reply received: %s", kernel_id)
             # The new kernel's status messages can be missed while IOPub reconnects,
             # but a kernel that answers kernel_info is up and not executing anything.
-            if kernel.execution_state == "starting":
-                kernel.execution_state = "idle"
+            if kernel.execution_state == "starting":  # type:ignore[attr-defined]
+                kernel.execution_state = "idle"  # type:ignore[attr-defined]
             finish()
             if not future.done():
                 future.set_result(msg)
