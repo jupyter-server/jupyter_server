@@ -2397,16 +2397,27 @@ class ServerApp(JupyterApp):
             scheme = "https" if self.certfile else "http"
         if not path:
             path = self.default_url
-        query = None
+        parsed_path = urllib.parse.urlparse(path)
+        parsed_path_str = parsed_path.path
+        if parsed_path.netloc:
+            # Preserve leading "//" as part of the path rather than a netloc.
+            parsed_path_str = f"//{parsed_path.netloc}{parsed_path.path}"
+        query = parsed_path.query
         # Don't log full token if it came from config
         if include_token and self.identity_provider.token:
             token = (
                 self.identity_provider.token if self.identity_provider.token_generated else "..."
             )
-            query = urllib.parse.urlencode({"token": token})
+            token_query = urllib.parse.urlencode({"token": token})
+            query = f"{query}&{token_query}" if query else token_query
         # Build the URL Parts to dump.
         urlparts = urllib.parse.ParseResult(
-            scheme=scheme, netloc=netloc, path=path, query=query or "", params="", fragment=""
+            scheme=scheme,
+            netloc=netloc,
+            path=parsed_path_str,
+            params=parsed_path.params,
+            query=query,
+            fragment=parsed_path.fragment,
         )
         return urlparts
 
