@@ -337,6 +337,27 @@ def test_resolve_file_to_run_and_root_dir(prefix_path, root_dir, file_to_run, ex
             "http://[::1]:8888/?token=<generated>",
             "http://myhost:8888/",
         ),
+        (
+            # https://github.com/jupyter-server/jupyter_server/issues/1301
+            {"base_url": "/", "default_url": "/foo/#/workspace"},
+            "http://localhost:8888/foo/?token=<generated>#/workspace",
+            "http://127.0.0.1:8888/foo/?token=<generated>#/workspace",
+            "http://localhost:8888/",
+        ),
+        (
+            # https://github.com/jupyter-server/jupyter_server/issues/1301
+            {"base_url": "/", "default_url": "/foo/?bar=1#/workspace"},
+            "http://localhost:8888/foo/?bar=1&token=<generated>#/workspace",
+            "http://127.0.0.1:8888/foo/?bar=1&token=<generated>#/workspace",
+            "http://localhost:8888/",
+        ),
+        (
+            # https://github.com/jupyter-server/jupyter_server/issues/1301
+            {"base_url": "/", "default_url": "/foo/#/workspace", "token": ""},
+            "http://localhost:8888/foo/#/workspace",
+            "http://127.0.0.1:8888/foo/#/workspace",
+            "http://localhost:8888/",
+        ),
     ],
 )
 def test_urls(config, public_url, local_url, connection_url):
