@@ -16,6 +16,7 @@ from tornado.log import app_log
 from jupyter_server.auth.decorator import authorized
 
 from ..base.handlers import FilesRedirectHandler, JupyterHandler, path_regex
+from . import _run_exporter_lookup
 
 AUTH_RESOURCE = "nbconvert"
 
@@ -121,7 +122,9 @@ class NbconvertFileHandler(JupyterHandler):
             If true, sanitize HTML (sets sanitize_html flag on nbconvert)
         """
         self.check_xsrf_cookie()
-        exporter = get_exporter(format, config=self.config, log=self.log)
+        exporter = await _run_exporter_lookup(
+            get_exporter, format, config=self.config, log=self.log
+        )
         if format == "html":
             sanitize = self.get_argument("sanitize_html", None)
             if sanitize is not None:
@@ -201,7 +204,7 @@ class NbconvertPostHandler(JupyterHandler):
     @authorized
     async def post(self, format):
         """Convert a notebook file to a desired format."""
-        exporter = get_exporter(format, config=self.config)
+        exporter = await _run_exporter_lookup(get_exporter, format, config=self.config)
 
         model = self.get_json_body()
         assert model is not None
