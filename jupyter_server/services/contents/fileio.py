@@ -10,9 +10,11 @@ import errno
 import hashlib
 import os
 import shutil
+import stat
 from base64 import decodebytes, encodebytes
 from contextlib import contextmanager
 from functools import partial
+from typing import NoReturn
 
 import nbformat
 from anyio.to_thread import run_sync
@@ -210,6 +212,170 @@ def _simple_writing(path, text=True, encoding="utf-8", log=None, **kwargs):
     fileobj.close()
 
 
+#: Whether this platform can write a path without following symbolic links:
+#: each part of the path is opened from the folder above it with ``O_NOFOLLOW``.
+NOFOLLOW_SUPPORTED = (
+    hasattr(os, "O_NOFOLLOW")
+    and hasattr(os, "O_DIRECTORY")
+    # os.replace takes src_dir_fd/dst_dir_fd wherever os.rename does, but only
+    # os.rename is listed in supports_dir_fd.
+    and {os.open, os.mkdir, os.stat, os.unlink, os.rename} <= os.supports_dir_fd
+)
+
+
+class SymlinkInPathError(OSError):
+    """A part of a path below the root is a symbolic link."""
+
+
+def _nofollow_flags(flags):
+    return flags | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+
+
+def _raise_if_link(name, dir_fd):
+    """Raise SymlinkInPathError if ``name`` in ``dir_fd`` is a symbolic link.
+
+    Returns the ``lstat`` result of ``name``, or None if it does not exist.
+    """
+    try:
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        raise SymlinkInPathError(errno.ELOOP, "Path contains a symbolic link", name)
+    return st
+
+
+def _reraise_as_link(err, name, dir_fd) -> NoReturn:
+    """Raise SymlinkInPathError if ``name`` is a link, else ``err``.
+
+    O_NOFOLLOW reports a link as ELOOP on Linux and EMLINK on BSD, so look at
+    the part itself instead of the errno.
+    """
+    _raise_if_link(name, dir_fd)
+    raise err
+
+
+@contextmanager
+def _open_parent_nofollow(root, path):
+    """Yield ``(dir_fd, name)`` for the folder holding ``path`` and its last part.
+
+    The folder is opened one part at a time, starting at ``root``, and each part
+    is opened from the folder above with ``O_NOFOLLOW``. A symbolic link anywhere
+    below ``root`` raises :class:`SymlinkInPathError`, also one that appears
+    after an earlier check. ``root`` itself may be a link.
+    """
+    rel = os.path.relpath(path, root)
+    parts = rel.split(os.sep)
+    if any(part in {"", os.curdir, os.pardir} for part in parts):
+        raise ValueError(f"{path!r} is not a normalized path below {root!r}")
+    *dirs, name = parts
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+    try:
+        for part in dirs:
+            try:
+                next_fd = os.open(part, _nofollow_flags(os.O_RDONLY | os.O_DIRECTORY), dir_fd=fd)
+            except OSError as e:
+                _reraise_as_link(e, part, fd)
+            os.close(fd)
+            fd = next_fd
+        yield fd, name
+    finally:
+        os.close(fd)
+
+
+def mkdir_nofollow(root, path):
+    """Create the folder ``path`` below ``root`` without following symbolic links.
+
+    Returns True if the folder was created and False if it already exists.
+    """
+    with _open_parent_nofollow(root, path) as (dir_fd, name):
+        try:
+            os.mkdir(name, dir_fd=dir_fd)
+        except FileExistsError as e:
+            st = _raise_if_link(name, dir_fd)
+            if st is None or not stat.S_ISDIR(st.st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, "Not a directory", path) from e
+            return False
+        return True
+
+
+@contextmanager
+def nofollow_writing(root, path, text=True, encoding="utf-8", log=None, atomic=True, **kwargs):
+    """Context manager to write ``path`` below ``root`` without following symbolic links.
+
+    Works like :func:`atomic_writing` (or :func:`_simple_writing` with
+    ``atomic=False``), but every part of ``path`` below ``root`` is opened from
+    the folder above it with ``O_NOFOLLOW``, so the write fails with
+    :class:`SymlinkInPathError` at any link in the path, also one that appears
+    just before the write.
+    """
+    with _open_parent_nofollow(root, path) as (dir_fd, name):
+        st = _raise_if_link(name, dir_fd)
+        if st is not None and not stat.S_ISREG(st.st_mode):
+            raise IsADirectoryError(errno.EISDIR, "Not a regular file", path)
+
+        tmp_name = None
+        if atomic and st is not None:
+            # Keep a copy of the old contents to restore if the write fails.
+            # In a folder we cannot write to, write the file directly, as
+            # atomic_writing does.
+            try:
+                tmp_name = _backup_nofollow(name, ".~" + name, dir_fd)
+            except PermissionError:
+                if log:
+                    log.debug("Could not back up %s, writing it directly", path)
+
+        try:
+            fd = os.open(
+                name, _nofollow_flags(os.O_WRONLY | os.O_CREAT | os.O_TRUNC), 0o666, dir_fd=dir_fd
+            )
+        except OSError as e:
+            if tmp_name is not None:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            # A link created since the check above
+            _reraise_as_link(e, name, dir_fd)
+        if text:
+            # Make sure that text files have Unix linefeeds by default
+            kwargs.setdefault("newline", "\n")
+            fileobj = open(fd, "w", encoding=encoding, **kwargs)  # noqa: SIM115
+        else:
+            fileobj = open(fd, "wb", **kwargs)  # noqa: SIM115
+
+        try:
+            yield fileobj
+        except BaseException:
+            fileobj.close()
+            if tmp_name is not None:
+                os.replace(tmp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            raise
+
+        fileobj.flush()
+        os.fsync(fileobj.fileno())
+        fileobj.close()
+
+        if tmp_name is not None:
+            os.unlink(tmp_name, dir_fd=dir_fd)
+
+
+def _backup_nofollow(name, tmp_name, dir_fd):
+    """Copy ``name`` to ``tmp_name`` in ``dir_fd``, following no links. Returns ``tmp_name``."""
+    src = os.open(name, _nofollow_flags(os.O_RDONLY), dir_fd=dir_fd)
+    try:
+        st = os.fstat(src)
+        dst = os.open(
+            tmp_name, _nofollow_flags(os.O_WRONLY | os.O_CREAT | os.O_TRUNC), 0o600, dir_fd=dir_fd
+        )
+        try:
+            with open(src, "rb", closefd=False) as fsrc, open(dst, "wb", closefd=False) as fdst:
+                shutil.copyfileobj(fsrc, fdst)
+            os.fchmod(dst, stat.S_IMODE(st.st_mode))
+        finally:
+            os.close(dst)
+    finally:
+        os.close(src)
+    return tmp_name
+
+
 class FileManagerMixin(LoggingConfigurable, Configurable):
     """
     Mixin for ContentsAPI classes that interact with the filesystem.
@@ -254,14 +420,62 @@ class FileManagerMixin(LoggingConfigurable, Configurable):
         """wrapper around atomic_writing that turns permission errors to 403.
         Depending on flag 'use_atomic_writing', the wrapper perform an actual atomic writing or
         simply writes the file (whatever an old exists or not)"""
-        with self.perm_to_403(os_path):
+        with self.perm_to_403(os_path), self._symlink_to_400(os_path):
             kwargs["log"] = self.log
-            if self.use_atomic_writing:
+            if not self._follow_symlinks_on_save():
+                kwargs["atomic"] = self.use_atomic_writing
+                root = os.path.abspath(self.root_dir)  # type:ignore[attr-defined]
+                with nofollow_writing(root, os_path, *args, **kwargs) as f:
+                    yield f
+            elif self.use_atomic_writing:
                 with atomic_writing(os_path, *args, **kwargs) as f:
                     yield f
             else:
                 with _simple_writing(os_path, *args, **kwargs) as f:
                     yield f
+
+    def _follow_symlinks_on_save(self):
+        """Whether saves may follow symbolic links below the root.
+
+        Raises a 501 if they may not and this platform cannot ensure it.
+        """
+        if getattr(self, "follow_symlinks", True):
+            return True
+        if not NOFOLLOW_SUPPORTED:
+            raise HTTPError(
+                501, "Saving without following symbolic links is not supported on this platform"
+            )
+        return False
+
+    @contextmanager
+    def _symlink_to_400(self, os_path):
+        """context manager for turning a symbolic link in a saved path into a 400."""
+        try:
+            yield
+        except SymlinkInPathError as e:
+            path = to_api_path(os_path, root=self.root_dir)  # type:ignore[attr-defined]
+            raise HTTPError(400, f"Cannot save {path}: the path contains a symbolic link") from e
+
+    def _mkdir(self, os_path):
+        """Create the folder os_path; returns False if it already exists.
+
+        Follows no symbolic links below the root if ``follow_symlinks`` is False.
+        """
+        with self.perm_to_403(os_path), self._symlink_to_400(os_path):
+            if not self._follow_symlinks_on_save():
+                try:
+                    return mkdir_nofollow(
+                        os.path.abspath(self.root_dir),  # type:ignore[attr-defined]
+                        os_path,
+                    )
+                except NotADirectoryError:
+                    raise HTTPError(400, "Not a directory: %s" % (os_path)) from None
+            if os.path.exists(os_path):
+                if not os.path.isdir(os_path):
+                    raise HTTPError(400, "Not a directory: %s" % (os_path))
+                return False
+            os.mkdir(os_path)
+            return True
 
     @contextmanager
     def perm_to_403(self, os_path=""):
