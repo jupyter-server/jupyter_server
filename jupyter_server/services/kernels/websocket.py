@@ -70,6 +70,10 @@ class KernelWebsocketHandler(WebSocketMixin, WebSocketHandler, JupyterHandler):
         # Need to call super here to make sure we
         # begin a ping-pong loop with the client.
         super().open()
+        # The kernel sends several small messages per request (busy, reply,
+        # idle). Without TCP_NODELAY, Nagle plus delayed ACKs can add tens of
+        # milliseconds to every round trip.
+        self.set_nodelay(True)
         # Wait for the kernel to emit an idle status.
         self.log.info(f"Connecting to kernel {self.kernel_id}.")
         await self.connection.connect()
