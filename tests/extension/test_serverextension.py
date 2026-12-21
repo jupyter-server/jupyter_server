@@ -118,6 +118,55 @@ def test_load_ordered(jp_serverapp, jp_server_config):
     assert jp_serverapp.mock_shared == "II", "Mock II should be loaded after Mock I"
 
 
+@pytest.mark.parametrize(
+    "jp_server_config",
+    [
+        {
+            "ServerApp": {
+                "jpserver_extensions": {
+                    "tests.extension.mockextensions.mock1": True,
+                    "tests.extension.mockextensions.mock2": True,
+                    "tests.extension.mockextensions.mock3": False,
+                },
+                "jpserver_extensions_allow_list": [
+                    "tests.extension.mockextensions.mock1",
+                    "tests.extension.mockextensions.mock3",
+                ],
+            }
+        }
+    ],
+)
+def test_allow_list(jp_serverapp, jp_server_config):
+    assert jp_serverapp.mockI is True, "Mock I is allowed and should have been loaded"
+    assert not hasattr(jp_serverapp, "mockII"), "Mock II is not allowed and should not be loaded"
+    extensions = jp_serverapp.extension_manager.extensions
+    assert extensions["tests.extension.mockextensions.mock1"].enabled
+    assert not extensions["tests.extension.mockextensions.mock2"].enabled
+    assert not extensions["tests.extension.mockextensions.mock3"].enabled
+    # jpserver_extensions itself is left unchanged
+    assert jp_serverapp.jpserver_extensions["tests.extension.mockextensions.mock2"] is True
+
+
+@pytest.mark.parametrize(
+    "jp_server_config",
+    [
+        {
+            "ServerApp": {
+                "jpserver_extensions": {
+                    "tests.extension.mockextensions.mock1": True,
+                    "tests.extension.mockextensions.mock2": True,
+                },
+                "jpserver_extensions_allow_list": [],
+            }
+        }
+    ],
+)
+def test_empty_allow_list(jp_serverapp, jp_server_config):
+    assert not hasattr(jp_serverapp, "mockI")
+    assert not hasattr(jp_serverapp, "mockII")
+    assert not any(ext.enabled for ext in jp_serverapp.extension_manager.extensions.values())
+
+
 def test_server_extension_apps(jp_env_config_path, jp_extension_environ):
     app = ToggleServerExtensionApp()
     app.extra_args = ["mock1"]

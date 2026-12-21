@@ -140,6 +140,22 @@ async def test_load_parallel_extensions(monkeypatch, jp_environ):
     assert exts["tests.extension.mockextensions"]
 
 
+async def test_allow_list_keeps_starter_extension(jp_environ):
+    argv = [
+        "--ServerApp.jpserver_extensions=tests.extension.mockextensions.mock2=True",
+        "--ServerApp.jpserver_extensions_allow_list=tests.extension.mockextensions.mock3",
+    ]
+    with mock.patch("jupyter_server.serverapp.ServerApp.init_httpserver"):
+        serverapp = MockExtensionApp.initialize_server(argv=argv)
+    assert isinstance(serverapp.starter_app, MockExtensionApp)
+    exts = serverapp.extension_manager.extensions
+    # the starter extension and the extensions it enables are allowed
+    assert exts["tests.extension.mockextensions"].enabled
+    assert exts["tests.extension.mockextensions.mock1"].enabled
+    # other extensions are not
+    assert not exts["tests.extension.mockextensions.mock2"].enabled
+
+
 async def test_start_extension(jp_serverapp, mock_extension):
     await jp_serverapp._post_start()
     assert mock_extension.started
