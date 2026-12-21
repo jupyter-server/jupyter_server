@@ -358,6 +358,45 @@ kernels will be managed by that server.  This option enables the ability to targ
 against managed clusters while allowing for the notebook's management to remain local to the Notebook
 server.
 
+Keeping sessions on the gateway server
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default, sessions (the association between a notebook or console and its kernel) are stored in the
+server's local session database, even though the kernels themselves live on the Gateway server.
+To keep sessions alongside their kernels on the Gateway server, use the
+``GatewayManagedSessionManager`` session manager:
+
+   .. code-block:: python
+
+      c.GatewayClient.url = "http://my-gateway-server:8888"
+      c.ServerApp.session_manager_class = (
+          "jupyter_server.gateway.managers.GatewayManagedSessionManager"
+      )
+
+or, on the command line,
+``--ServerApp.session_manager_class=jupyter_server.gateway.managers.GatewayManagedSessionManager``.
+
+With this session manager, creating, getting, updating, deleting and listing sessions are forwarded to the Gateway
+server's ``/api/sessions`` endpoints (configurable via ``c.GatewayClient.sessions_endpoint`` or the
+``JUPYTER_GATEWAY_SESSIONS_ENDPOINT`` environment variable) and the server keeps no local session
+database.  Session models returned by the Gateway are converted to the Jupyter Server session model,
+so gateways that return the legacy ``{"id", "notebook": {"path"}, "kernel"}`` model are supported.
+
+Please note the following when using this session manager:
+
+- The Gateway server must allow listing sessions and kernels (e.g., start Jupyter Kernel Gateway with
+  ``--JupyterWebsocketPersonality.list_kernels=True`` or Enterprise Gateway with
+  ``--EnterpriseGatewayApp.list_kernels=True``), since sessions are looked up by path by listing them.
+- Kernels for new sessions are started by the Gateway server itself, so ``KERNEL_``-prefixed and
+  ``c.GatewayClient.allowed_envs`` environment variables are not sent to the Gateway for those kernels.
+- Gateways that store the legacy session model do not keep a session's ``name`` and ``type``; such
+  sessions are reported as ``notebook`` sessions without a ``name``.
+- Updating a session (e.g., when a notebook is renamed) requires the Gateway's
+  ``PATCH /api/sessions/{id}`` endpoint to work.  Jupyter Kernel Gateway 3.0.1 and Enterprise Gateway
+  currently respond to it with an error, so session updates fail against those versions.
+- As with session-less gateway kernels, the server shuts down the kernels it knows about (including
+  those of forwarded sessions) when it stops.
+
 Known issues
 ------------
 

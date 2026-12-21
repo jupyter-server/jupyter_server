@@ -194,6 +194,19 @@ will correspond to the value of the Gateway url with 'ws' in place of 'http'.  (
             self.kernelspecs_endpoint_env, self.kernelspecs_endpoint_default_value
         )
 
+    sessions_endpoint_default_value = "/api/sessions"
+    sessions_endpoint_env = "JUPYTER_GATEWAY_SESSIONS_ENDPOINT"
+    sessions_endpoint = Unicode(
+        default_value=sessions_endpoint_default_value,
+        config=True,
+        help="""The gateway API endpoint for accessing session resources.  Only used by
+GatewayManagedSessionManager (JUPYTER_GATEWAY_SESSIONS_ENDPOINT env var)""",
+    )
+
+    @default("sessions_endpoint")
+    def _sessions_endpoint_default(self):
+        return os.environ.get(self.sessions_endpoint_env, self.sessions_endpoint_default_value)
+
     kernelspecs_resource_endpoint_default_value = "/kernelspecs"
     kernelspecs_resource_endpoint_env = "JUPYTER_GATEWAY_KERNELSPECS_RESOURCE_ENDPOINT"
     kernelspecs_resource_endpoint = Unicode(
