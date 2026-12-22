@@ -77,6 +77,14 @@ async def test_get_dir_no_contents(jp_fetch, contents, path, name):
     assert model["content"] is None
 
 
+@pytest.mark.parametrize("path", ["", "foo", "foo/a.txt", "foo/a.ipynb"])
+async def test_get_is_revalidated_by_browsers(jp_fetch, contents, path):
+    r = await jp_fetch("api", "contents", path, method="GET")
+    # Last-Modified alone lets browsers reuse the response without asking the server.
+    assert r.headers.get("Last-Modified")
+    assert r.headers.get("Cache-Control") == "no-cache"
+
+
 async def test_list_nonexistant_dir(jp_fetch, contents):
     with pytest.raises(tornado.httpclient.HTTPClientError):
         await jp_fetch(
