@@ -1053,6 +1053,92 @@ async def test_trust(jp_fetch, contents):
             allow_nonstandard_methods=True,
         )
         assert r.code == 201
+        # clients such as nbclassic would try to parse the empty body as JSON
+        assert not r.body
+        assert r.headers["Content-Type"] == "text/html; charset=UTF-8"
+
+
+@pytest.mark.parametrize("parent", ["", "models"])
+@pytest.mark.parametrize("name", ["checkpoints", "trust", "checkpoints/sub"])
+async def test_directory_named_like_endpoint(jp_fetch, jp_root_dir, parent, name):
+    async def fetch(*path, method="GET", body=None):
+        r = await jp_fetch(
+            "api",
+            "contents",
+            *path,
+            method=method,
+            body=None if body is None else json.dumps(body),
+            allow_nonstandard_methods=True,
+        )
+        return json.loads(r.body) if r.body else None
+
+    url = [*parent.split("/"), *name.split("/")] if parent else name.split("/")
+    path = "/".join(url)
+    directory = jp_root_dir.joinpath(*url)
+    directory.parent.mkdir(parents=True, exist_ok=True)
+
+    # Create the directory, and a file in it
+    await fetch(*url, method="PUT", body={"type": "directory"})
+    assert directory.is_dir()
+    model = await fetch(*url, method="POST", body={"type": "file", "ext": ".txt"})
+    assert model["path"] == f"{path}/untitled.txt"
+
+    # List it
+    model = await fetch(*url)
+    assert model["type"] == "directory"
+    assert model["path"] == path
+    assert [entry["name"] for entry in model["content"]] == ["untitled.txt"]
+
+    # Rename and delete it
+    await fetch(*url, method="PATCH", body={"path": "renamed"})
+    assert not directory.exists()
+    await fetch("renamed", method="PATCH", body={"path": path})
+    directory.joinpath("untitled.txt").unlink()
+    await fetch(*url, method="DELETE")
+    assert not directory.exists()
+
+
+async def test_checkpoints_of_file_in_directory_named_checkpoints(jp_fetch, jp_root_dir):
+    directory = jp_root_dir / "checkpoints"
+    directory.mkdir()
+    # The URL of this file looks like the one of a checkpoint
+    file = directory / "README"
+    file.write_text("before", encoding="utf-8")
+    url = ["api", "contents", "checkpoints", "README"]
+
+    r = await jp_fetch(*url)
+    assert json.loads(r.body)["content"] == "before"
+
+    r = await jp_fetch(*url, "checkpoints", method="POST", allow_nonstandard_methods=True)
+    checkpoint = json.loads(r.body)
+    r = await jp_fetch(*url, "checkpoints")
+    assert json.loads(r.body) == [checkpoint]
+
+    file.write_text("after", encoding="utf-8")
+    await jp_fetch(
+        *url, "checkpoints", checkpoint["id"], method="POST", allow_nonstandard_methods=True
+    )
+    assert file.read_text(encoding="utf-8") == "before"
+
+    await jp_fetch(*url, "checkpoints", checkpoint["id"], method="DELETE")
+    r = await jp_fetch(*url, "checkpoints")
+    assert json.loads(r.body) == []
+    assert file.exists()
+
+
+async def test_checkpoints_of_directory(jp_fetch, jp_root_dir):
+    # No entry named "checkpoints" exists, so this is still about checkpoints
+    jp_root_dir.joinpath("models").mkdir()
+    r = await jp_fetch("api", "contents", "models", "checkpoints")
+    assert json.loads(r.body) == []
+
+
+@pytest.mark.parametrize("suffix", [["checkpoints"], ["checkpoints", "checkpoint"], ["trust"]])
+async def test_contents_methods_not_allowed_below_file(jp_fetch, jp_root_dir, suffix):
+    jp_root_dir.joinpath("file.txt").touch()
+    with pytest.raises(tornado.httpclient.HTTPClientError) as e:
+        await jp_fetch("api", "contents", "file.txt", *suffix, method="PUT", body="{}")
+    assert expected_http_error(e, 405)
 
 
 @patch(

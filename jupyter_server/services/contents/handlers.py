@@ -339,13 +339,76 @@ class ContentsHandler(ContentsAPIHandler):
         self.finish()
 
 
-class CheckpointsHandler(ContentsAPIHandler):
+class ContentsSuffixHandler(ContentsHandler):
+    """Base class for endpoints whose URL is a contents path followed by a suffix.
+
+    The suffix can also be the name of a file or directory. For example,
+    ``/api/contents/foo/checkpoints`` is about the checkpoints of ``foo``, but if
+    ``foo`` is a directory it can be about ``foo/checkpoints`` as well.
+    Methods that a subclass does not override are always about the latter.
+    """
+
+    suffix: str
+
+    def _entry_path(self, path, checkpoint_id=None):
+        """The path that the whole URL has as a file or directory."""
+        return url_path_join(path, self.suffix, checkpoint_id or "")
+
+    async def _is_entry(self, path, checkpoint_id=None):
+        """Whether the whole URL is the path of an existing file or directory."""
+        cm = self.contents_manager
+        return await ensure_async(cm.dir_exists(path)) and await ensure_async(
+            cm.exists(self._entry_path(path, checkpoint_id))
+        )
+
+    async def _handle_entry(self, contents_method, path, checkpoint_id=None):
+        """Handle the request with a ContentsHandler method, using the whole URL as path."""
+        if not await ensure_async(self.contents_manager.dir_exists(path)):
+            raise web.HTTPError(HTTPStatus.METHOD_NOT_ALLOWED)
+        await ensure_async(contents_method(self._entry_path(path, checkpoint_id)))
+
+    @web.authenticated
+    @authorized
+    async def get(self, path="", checkpoint_id=None):
+        """Return a model for the file or directory named like the suffix."""
+        await self._handle_entry(super().get, path, checkpoint_id)
+
+    @web.authenticated
+    @authorized
+    async def post(self, path="", checkpoint_id=None):
+        """Create a new file in the directory named like the suffix."""
+        await self._handle_entry(super().post, path, checkpoint_id)
+
+    @web.authenticated
+    @authorized
+    async def put(self, path="", checkpoint_id=None):
+        """Save the file or directory named like the suffix."""
+        await self._handle_entry(super().put, path, checkpoint_id)
+
+    @web.authenticated
+    @authorized
+    async def patch(self, path="", checkpoint_id=None):
+        """Rename the file or directory named like the suffix."""
+        await self._handle_entry(super().patch, path, checkpoint_id)
+
+    @web.authenticated
+    @authorized
+    async def delete(self, path="", checkpoint_id=None):
+        """Delete the file or directory named like the suffix."""
+        await self._handle_entry(super().delete, path, checkpoint_id)
+
+
+class CheckpointsHandler(ContentsSuffixHandler):
     """A checkpoints API handler."""
+
+    suffix = "checkpoints"
 
     @web.authenticated
     @authorized
     async def get(self, path=""):
         """get lists checkpoints for a file"""
+        if await self._is_entry(path):
+            return await ensure_async(super().get(path))
         cm = self.contents_manager
         checkpoints = await ensure_async(cm.list_checkpoints(path))
         data = json.dumps(checkpoints, default=json_default)
@@ -355,6 +418,8 @@ class CheckpointsHandler(ContentsAPIHandler):
     @authorized
     async def post(self, path=""):
         """post creates a new checkpoint"""
+        if await self._is_entry(path):
+            return await ensure_async(super().post(path))
         cm = self.contents_manager
         checkpoint = await ensure_async(cm.create_checkpoint(path))
         data = json.dumps(checkpoint, default=json_default)
@@ -370,13 +435,17 @@ class CheckpointsHandler(ContentsAPIHandler):
         self.finish(data)
 
 
-class ModifyCheckpointsHandler(ContentsAPIHandler):
+class ModifyCheckpointsHandler(ContentsSuffixHandler):
     """A checkpoints modification handler."""
+
+    suffix = "checkpoints"
 
     @web.authenticated
     @authorized
     async def post(self, path, checkpoint_id):
         """post restores a file from a checkpoint"""
+        if await self._is_entry(path, checkpoint_id):
+            return await ensure_async(super().post(path, checkpoint_id))
         cm = self.contents_manager
         await ensure_async(cm.restore_checkpoint(checkpoint_id, path))
         self.set_status(204)
@@ -386,6 +455,8 @@ class ModifyCheckpointsHandler(ContentsAPIHandler):
     @authorized
     async def delete(self, path, checkpoint_id):
         """delete clears a checkpoint for a given file"""
+        if await self._is_entry(path, checkpoint_id):
+            return await ensure_async(super().delete(path, checkpoint_id))
         cm = self.contents_manager
         await ensure_async(cm.delete_checkpoint(checkpoint_id, path))
         self.set_status(204)
@@ -412,17 +483,22 @@ class NotebooksRedirectHandler(JupyterHandler):
     put = patch = post = delete = get
 
 
-class TrustNotebooksHandler(JupyterHandler):
+class TrustNotebooksHandler(ContentsSuffixHandler):
     """Handles trust/signing of notebooks"""
 
+    suffix = "trust"
+
     @web.authenticated
-    @authorized(resource=AUTH_RESOURCE)
+    @authorized
     async def post(self, path=""):
         """Trust a notebook by path."""
+        if await self._is_entry(path):
+            return await ensure_async(super().post(path))
         cm = self.contents_manager
         await ensure_async(cm.trust_notebook(path))
         self.set_status(201)
-        self.finish()
+        # jQuery in nbclassic fails to parse an empty response as JSON
+        self.finish(set_content_type="text/html; charset=UTF-8")
 
 
 # -----------------------------------------------------------------------------

@@ -287,7 +287,9 @@ paths:
       - $ref: "#/parameters/path"
     get:
       summary: Get a list of checkpoints for a file
-      description: List checkpoints for a given file. There will typically be zero or one results.
+      description: |
+        List checkpoints for a given file. There will typically be zero or one results.
+        If path is a directory that contains an entry named checkpoints, return the contents of that entry instead.
       tags:
         - contents
       responses:
