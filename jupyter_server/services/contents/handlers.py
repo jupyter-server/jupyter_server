@@ -105,6 +105,8 @@ class ContentsHandler(ContentsAPIHandler):
             location = self.location_url(model["path"])
             self.set_header("Location", location)
         self.set_header("Last-Modified", model["last_modified"])
+        # disable browser caching, rely on 304 replies for savings
+        self.add_header("Cache-Control", "no-cache")
         self.set_header("Content-Type", "application/json")
         self.finish(json.dumps(model, default=json_default))
 
