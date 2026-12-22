@@ -2,14 +2,12 @@ import asyncio
 import json
 import os
 import shutil
-import time
 import warnings
 from typing import Any
 
 import jupyter_client
 import pytest
 import tornado
-from flaky import flaky
 from jupyter_client.ioloop import AsyncIOLoopKernelManager
 from nbformat import writes
 from nbformat.v4 import new_notebook
@@ -161,7 +159,7 @@ class SessionClient:
         sessions = j(resp)
         for session in sessions:
             await self.delete(session["id"])
-        time.sleep(0.1)
+        await asyncio.sleep(0.1)
 
 
 @pytest.fixture
@@ -394,6 +392,108 @@ async def test_create_with_bad_kernel_id(session_client, jp_serverapp, session_i
 
 
 @pytest.mark.timeout(TEST_TIMEOUT)
+async def test_create_with_client_supplied_kernel_id(
+    session_client, jp_fetch, jp_ws_fetch, jp_base_url, jp_serverapp, session_is_ready
+):
+    """A client-supplied ``kernel.id`` for a kernel that doesn't exist yet
+    should cause the server to register the new kernel at that exact id.
+    """
+    if os.name == "nt" and not isinstance(jp_serverapp.kernel_manager, AsyncMappingKernelManager):
+        # Closing the kernel websocket under the synchronous MappingKernelManager kills
+        # jupyter_core's `run_sync` runner thread on Windows (WinError 10038 in select),
+        # after which every later `run_sync` call in the session fails with
+        # "Event loop is closed".
+        # See https://github.com/jupyter-server/jupyter_server/pull/1771
+        pytest.skip("Poisons later tests on Windows with the synchronous MappingKernelManager")
+    supplied_kernel_id = "12345678-1234-5678-1234-567812345678"
+
+    resp = await session_client.create("foo/nb1.ipynb", kernel_id=supplied_kernel_id)
+    assert resp.code == 201
+    new_session = j(resp)
+    assert new_session["kernel"]["id"] == supplied_kernel_id
+    sid = new_session["id"]
+    await session_is_ready(sid)
+
+    # The kernel is registered at the supplied id and reachable via the
+    # kernels API.
+    resp = await jp_fetch("api", "kernels", supplied_kernel_id, method="GET")
+    assert resp.code == 200
+    kernel = j(resp)
+    assert kernel["id"] == supplied_kernel_id
+
+    # The kernel websocket also opens against the supplied id.
+    ws = await jp_ws_fetch("api", "kernels", supplied_kernel_id, "channels")
+    ws.close()
+
+
+@pytest.mark.timeout(TEST_TIMEOUT)
+async def test_create_session_duplicate_kernel_id_returns_409(session_client, jp_serverapp):
+    """``DuplicateKernelError`` raised from ``create_session`` should be
+    translated to HTTP 409 by the sessions handler (rather than the
+    catch-all 500 path).
+
+    Reproducing this end-to-end is awkward because ``create_session``'s
+    ``kernel_id in self.kernel_manager`` short-circuit attaches to the
+    existing kernel before ``start_kernel`` could raise.  In practice
+    the duplicate path fires on concurrent creates that race the
+    short-circuit.  We simulate that by patching ``create_session`` to
+    raise ``DuplicateKernelError`` directly and asserting the handler
+    maps it to 409.
+    """
+    from jupyter_client.multikernelmanager import DuplicateKernelError
+
+    sm = jp_serverapp.session_manager
+    original_create_session = sm.create_session
+    expected_message = "Kernel already exists: collision-test"
+
+    async def raising_create_session(*args, **kwargs):
+        raise DuplicateKernelError(expected_message)
+
+    sm.create_session = raising_create_session  # type: ignore[method-assign]
+    try:
+        with pytest.raises(tornado.httpclient.HTTPClientError) as exc_info:
+            await session_client.create("foo/nb1.ipynb", kernel_name="python3")
+        assert expected_http_error(exc_info, 409)
+        # The DuplicateKernelError message should make it to the response body.
+        body = json.loads(exc_info.value.response.body.decode())
+        assert expected_message in body["message"]
+    finally:
+        sm.create_session = original_create_session  # type: ignore[method-assign]
+
+
+@pytest.mark.timeout(TEST_TIMEOUT)
+async def test_create_attach_to_existing_kernel_via_kernel_id(
+    session_client, jp_fetch, jp_serverapp, session_is_ready
+):
+    """Existing behavior: ``kernel.id`` referencing a kernel already in
+    ``MultiKernelManager`` attaches the session to that kernel."""
+    # Create a kernel via the kernels API; let the server mint the id.
+    resp = await jp_fetch("api/kernels", method="POST", allow_nonstandard_methods=True)
+    existing_kernel = j(resp)
+
+    # Now create a session that attaches to it.
+    resp = await session_client.create("foo/nb1.ipynb", kernel_id=existing_kernel["id"])
+    assert resp.code == 201
+    new_session = j(resp)
+    assert new_session["kernel"]["id"] == existing_kernel["id"]
+
+
+@pytest.mark.timeout(TEST_TIMEOUT)
+async def test_create_session_without_kernel_id_mints_uuid(
+    session_client, jp_serverapp, session_is_ready
+):
+    """Backwards compat: omitting ``kernel.id`` lets the server mint one."""
+    resp = await session_client.create("foo/nb1.ipynb")
+    assert resp.code == 201
+    new_session = j(resp)
+    minted = new_session["kernel"]["id"]
+    # Server-minted: present and looks like a UUID.
+    assert minted
+    assert len(minted) == 36
+    assert minted.count("-") == 4
+
+
+@pytest.mark.timeout(TEST_TIMEOUT)
 async def test_delete(session_client, jp_serverapp, session_is_ready):
     resp = await session_client.create("foo/nb1.ipynb")
 
@@ -505,7 +605,13 @@ async def test_modify_kernel_id(session_client, jp_fetch, jp_serverapp, session_
         assert kernel_list == [kernel]
 
 
-@flaky
+@pytest.mark.xfail(
+    reason="Flaky: the first websocket open can fail with tornado's 'fd N added twice'"
+    " (a stale ZMQStream handler for a recycled fd), leaving the connection counter at 1."
+    " On Windows, close detection is also intermittently too slow after a port-changing"
+    " kernel restart.",
+    strict=False,
+)
 @pytest.mark.timeout(TEST_TIMEOUT)
 async def test_restart_kernel(session_client, jp_base_url, jp_fetch, jp_ws_fetch, session_is_ready):
     # Create a session.
@@ -546,28 +652,23 @@ async def test_restart_kernel(session_client, jp_base_url, jp_fetch, jp_ws_fetch
     # Close/open websocket
     ws.close()
     # give it some time to close on the other side:
-    for _ in range(10):
+    for _ in range(50):
         r = await jp_fetch("api", "kernels", kid, method="GET")
         model = json.loads(r.body.decode())
-        if model["connections"] > 0:
-            time.sleep(0.1)
-        else:
+        if model["connections"] == 0:
             break
-
-    r = await jp_fetch("api", "kernels", kid, method="GET")
-    model = json.loads(r.body.decode())
+        await asyncio.sleep(0.1)
     assert model["connections"] == 0
 
     # Open a new websocket connection.
     ws2 = await jp_ws_fetch("api", "kernels", kid, "channels")
 
-    # give it some time to close on the other side:
+    # wait for the new connection to register on the server side:
     for _ in range(10):
         r = await jp_fetch("api", "kernels", kid, method="GET")
         model = json.loads(r.body.decode())
-        if model["connections"] == 0:
-            time.sleep(0.1)
-        else:
+        if model["connections"] > 0:
             break
+        await asyncio.sleep(0.1)
 
     ws2.close()

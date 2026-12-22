@@ -6,7 +6,6 @@ import platform
 import uuid
 import warnings
 
-import jupyter_client
 import pytest
 from tornado.httpclient import HTTPClientError
 from traitlets.config import Config
@@ -151,7 +150,7 @@ async def test_cull_connected(jp_fetch, jp_ws_fetch):
                 "parent_header": {},
                 "metadata": {},
                 "content": {
-                    "code": f"import time\ntime.sleep({CULL_TIMEOUT-1})",
+                    "code": f"import time\ntime.sleep({CULL_TIMEOUT - 1})",
                     "silent": False,
                     "allow_stdin": False,
                     "stop_on_error": True,
@@ -168,7 +167,11 @@ async def test_cull_connected(jp_fetch, jp_ws_fetch):
         kid, jp_fetch
     )  # connected, but code cell still running. Should not be culled
     assert not culled
-    culled = await get_cull_status(kid, jp_fetch)  # still connected, but idle... should be culled
+    # Still connected, but idle... should be culled. The cell sleeps CULL_TIMEOUT - 1 seconds
+    # *after* the kernel starts running it, and the kernel only becomes cullable CULL_TIMEOUT
+    # seconds after it stops being busy. On slow runners (Windows CI) the execute_request can
+    # be picked up seconds late, which exceeds the default window, so allow for a generous one.
+    culled = await get_cull_status(kid, jp_fetch, timeout=4 * CULL_TIMEOUT + CULL_INTERVAL)
     assert culled
     ws.close()
 
@@ -191,12 +194,11 @@ async def test_cull_idle_disable(jp_fetch, jp_ws_fetch, jp_kernelspec_with_metad
     assert not culled
 
 
-# Pending kernels was released in Jupyter Client 7.1
 # It is currently broken on Windows (Jan 2022). When fixed, we can remove the Windows check.
 # See https://github.com/jupyter-server/jupyter_server/issues/672
 @pytest.mark.skipif(
-    os.name == "nt" or jupyter_client._version.version_info < (7, 1),
-    reason="Pending kernels require jupyter_client >= 7.1 on non-Windows",
+    os.name == "nt",
+    reason="Pending kernels fail on Windows",
 )
 @pytest.mark.parametrize(
     "jp_server_config",
@@ -234,12 +236,10 @@ async def test_cull_dead(jp_fetch, jp_ws_fetch, jp_serverapp, jp_kernelspecs):
     assert culled
 
 
-async def get_cull_status(kid, jp_fetch):
+async def get_cull_status(kid, jp_fetch, timeout=CULL_TIMEOUT + CULL_INTERVAL):
     frequency = 0.5
     culled = False
-    for _ in range(
-        int((CULL_TIMEOUT + CULL_INTERVAL) / frequency)
-    ):  # Timeout + Interval will ensure cull
+    for _ in range(int(timeout / frequency)):  # Timeout + Interval will ensure cull
         try:
             r = await jp_fetch("api", "kernels", kid, method="GET")
             json.loads(r.body.decode())

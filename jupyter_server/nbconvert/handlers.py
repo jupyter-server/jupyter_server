@@ -19,6 +19,11 @@ from ..base.handlers import FilesRedirectHandler, JupyterHandler, path_regex
 
 AUTH_RESOURCE = "nbconvert"
 
+NBCONVERT_MISSING_MESSAGE = (
+    "Notebook export requires nbconvert, which is not installed on the server. "
+    'Install it with `pip install nbconvert` (or `pip install "jupyter_server[nbconvert]"`).'
+)
+
 # datetime.strftime date format for jupyter
 # inlined from ipython_genutils
 if sys.platform == "win32":
@@ -67,9 +72,12 @@ def respond_zip(handler, name, output, resources):
 
 def get_exporter(format, **kwargs):
     """get an exporter, raising appropriate errors"""
-    # if this fails, will raise 500
     try:
         from nbconvert.exporters.base import get_exporter
+    except ModuleNotFoundError as e:
+        if e.name == "nbconvert":
+            raise web.HTTPError(501, NBCONVERT_MISSING_MESSAGE) from e
+        raise web.HTTPError(500, "Could not import nbconvert: %s" % e) from e
     except ImportError as e:
         raise web.HTTPError(500, "Could not import nbconvert: %s" % e) from e
 
@@ -92,19 +100,39 @@ class NbconvertFileHandler(JupyterHandler):
     auth_resource = AUTH_RESOURCE
     SUPPORTED_METHODS = ("GET",)
 
+    @property
+    def content_security_policy(self):
+        # In case we're serving HTML, confine any Javascript to a unique
+        # origin so it can't interact with the Jupyter server.
+        if self.settings.get("nbconvert_csp_sandbox", True):
+            return super().content_security_policy + "; sandbox allow-scripts"
+        return super().content_security_policy
+
     @web.authenticated
     @authorized
     async def get(self, format, path):
-        """Get a notebook file in a desired format."""
+        """Get a notebook file in a desired format.
+
+        Parameters
+        ----------
+        download: bool, optional
+            If true, set Content-Disposition: attachment
+        sanitize_html: bool, optional (html format only)
+            If true, sanitize HTML (sets sanitize_html flag on nbconvert)
+        """
         self.check_xsrf_cookie()
         exporter = get_exporter(format, config=self.config, log=self.log)
+        if format == "html":
+            sanitize = self.get_argument("sanitize_html", None)
+            if sanitize is not None:
+                exporter.sanitize_html = sanitize.lower() == "true"
 
         path = path.strip("/")
         # If the notebook relates to a real file (default contents manager),
         # give its path to nbconvert.
         if hasattr(self.contents_manager, "_get_os_path"):
             os_path = self.contents_manager._get_os_path(path)
-            ext_resources_dir, basename = os.path.split(os_path)
+            ext_resources_dir, _basename = os.path.split(os_path)
         else:
             ext_resources_dir = None
 
@@ -160,6 +188,14 @@ class NbconvertPostHandler(JupyterHandler):
 
     SUPPORTED_METHODS = ("POST",)
     auth_resource = AUTH_RESOURCE
+
+    @property
+    def content_security_policy(self):
+        # In case we're serving HTML, confine any Javascript to a unique
+        # origin so it can't interact with the Jupyter server.
+        if self.settings.get("nbconvert_csp_sandbox", True):
+            return super().content_security_policy + "; sandbox allow-scripts"
+        return super().content_security_policy
 
     @web.authenticated
     @authorized

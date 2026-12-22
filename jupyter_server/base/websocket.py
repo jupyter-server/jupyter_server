@@ -1,15 +1,15 @@
 """Base websocket classes."""
 
-import re
+import math
 import warnings
-from typing import Optional, no_type_check
+from typing import no_type_check
 from urllib.parse import urlparse
 
 from tornado import ioloop, web
 from tornado.iostream import IOStream
 
 from jupyter_server.base.handlers import JupyterHandler
-from jupyter_server.utils import JupyterServerAuthWarning
+from jupyter_server.utils import JupyterServerAuthWarning, origin_matches_pat
 
 # ping interval for keeping websockets alive (30 seconds)
 WS_PING_INTERVAL = 30000
@@ -21,15 +21,23 @@ class WebSocketMixin:
     ping_callback = None
     last_ping = 0.0
     last_pong = 0.0
-    stream: Optional[IOStream] = None
+    stream: IOStream | None = None
 
     @property
     def ping_interval(self):
         """The interval for websocket keep-alive pings.
 
-        Set ws_ping_interval = 0 to disable pings.
+        ``ws_ping_interval`` is retained for extensions that provide the
+        value in milliseconds. The ``ServerApp.websocket_ping_interval``
+        setting is expressed in seconds and is converted here.
         """
-        return self.settings.get("ws_ping_interval", WS_PING_INTERVAL)  # type:ignore[attr-defined]
+        interval = self.settings.get("ws_ping_interval")  # type:ignore[attr-defined]
+        if interval is not None:
+            return interval
+        interval = self.settings.get("websocket_ping_interval")  # type:ignore[attr-defined]
+        if interval is not None:
+            return interval * 1000
+        return WS_PING_INTERVAL
 
     @property
     def ping_timeout(self):
@@ -37,12 +45,23 @@ class WebSocketMixin:
         close the websocket connection (VPNs, etc. can fail to cleanly close ws connections).
         Default is max of 3 pings or 30 seconds.
         """
-        return self.settings.get(  # type:ignore[attr-defined]
-            "ws_ping_timeout", max(3 * self.ping_interval, WS_PING_INTERVAL)
-        )
+        timeout = self.settings.get("ws_ping_timeout")  # type:ignore[attr-defined]
+        if timeout is not None:
+            return timeout
+        timeout = self.settings.get("websocket_ping_timeout")  # type:ignore[attr-defined]
+        if timeout == 0:
+            # 0 disables the timeout, as it does in Tornado 6.5 and later.
+            return math.inf
+        if timeout is not None:
+            # ``ServerApp.websocket_ping_timeout`` is the time the client has to
+            # answer a ping, but ``send_ping`` looks for the pong only when it
+            # sends the next ping, so a client that answers every ping can go a
+            # whole interval without one.
+            return self.ping_interval + timeout * 1000
+        return max(3 * self.ping_interval, WS_PING_INTERVAL)
 
     @no_type_check
-    def check_origin(self, origin: Optional[str] = None) -> bool:
+    def check_origin(self, origin: str | None = None) -> bool:
         """Check Origin == Host or Access-Control-Allow-Origin.
 
         Tornado >= 4 calls this method automatically, raising 403 if it returns False.
@@ -72,7 +91,7 @@ class WebSocketMixin:
         if self.allow_origin:
             allow = self.allow_origin == origin
         elif self.allow_origin_pat:
-            allow = bool(re.match(self.allow_origin_pat, origin))
+            allow = origin_matches_pat(self.allow_origin_pat, origin)
         else:
             # No CORS headers deny the request
             allow = False
@@ -98,7 +117,7 @@ class WebSocketMixin:
                 raise web.HTTPError(403)
             method = getattr(self, self.request.method.lower())
             if not getattr(method, "__allow_unauthenticated", False):
-                # rather than re-using `web.authenticated` which also redirects
+                # rather than reusing `web.authenticated` which also redirects
                 # to login page on GET, just raise 403 if user is not known
                 user = self.current_user
                 if user is None:

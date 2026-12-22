@@ -3,8 +3,9 @@
 # Copyright (c) Jupyter Development Team.
 # Distributed under the terms of the Modified BSD License.
 import asyncio
+from collections.abc import Callable
 from functools import wraps
-from typing import Any, Callable, Optional, TypeVar, Union, cast
+from typing import Any, TypeVar, cast
 
 from jupyter_core.utils import ensure_async
 from tornado.log import app_log
@@ -16,9 +17,9 @@ FuncT = TypeVar("FuncT", bound=Callable[..., Any])
 
 
 def authorized(
-    action: Optional[Union[str, FuncT]] = None,
-    resource: Optional[str] = None,
-    message: Optional[str] = None,
+    action: str | FuncT | None = None,
+    resource: str | None = None,
+    message: str | None = None,
 ) -> FuncT:
     """A decorator for tornado.web.RequestHandler methods
     that verifies whether the current user is authorized
@@ -45,26 +46,31 @@ def authorized(
     def wrapper(method):
         @wraps(method)
         async def inner(self, *args, **kwargs):
-            # default values for action, resource
-            nonlocal action
-            nonlocal resource
-            nonlocal message
-            if action is None:
+            # Resolve the defaults for this request only. The decorator arguments
+            # are shared by every call that goes through this method, including
+            # calls on subclasses with a different auth_resource, so they must
+            # not be written back to the enclosing scope.
+            this_action = action
+            if this_action is None:
                 http_method = self.request.method.upper()
-                action = HTTP_METHOD_TO_AUTH_ACTION[http_method]
-            if resource is None:
-                resource = self.auth_resource
-            if message is None:
-                message = f"User is not authorized to {action} on resource: {resource}."
+                this_action = HTTP_METHOD_TO_AUTH_ACTION[http_method]
+            this_resource = resource
+            if this_resource is None:
+                this_resource = self.auth_resource
+            this_message = message
+            if this_message is None:
+                this_message = (
+                    f"User is not authorized to {this_action} on resource: {this_resource}."
+                )
 
             user = self.current_user
             if not user:
                 app_log.warning("Attempting to authorize request without authentication!")
-                raise HTTPError(status_code=403, log_message=message)
+                raise HTTPError(status_code=403, log_message=this_message)
             # If the user is allowed to do this action,
             # call the method.
             authorized = await ensure_async(
-                self.authorizer.is_authorized(self, user, action, resource)
+                self.authorizer.is_authorized(self, user, this_action, this_resource)
             )
             if authorized:
                 out = method(self, *args, **kwargs)
@@ -74,7 +80,7 @@ def authorized(
                 return out
             # else raise an exception.
             else:
-                raise HTTPError(status_code=403, log_message=message)
+                raise HTTPError(status_code=403, log_message=this_message)
 
         return inner
 
@@ -82,9 +88,9 @@ def authorized(
         method = action
         action = None
         # no-arguments `@authorized` decorator called
-        return cast(FuncT, wrapper(method))
+        return cast("FuncT", wrapper(method))
 
-    return cast(FuncT, wrapper)
+    return cast("FuncT", wrapper)
 
 
 def allow_unauthenticated(method: FuncT) -> FuncT:
@@ -111,7 +117,7 @@ def allow_unauthenticated(method: FuncT) -> FuncT:
 
     setattr(wrapper, "__allow_unauthenticated", True)
 
-    return cast(FuncT, wrapper)
+    return cast("FuncT", wrapper)
 
 
 def ws_authenticated(method: FuncT) -> FuncT:
@@ -139,4 +145,4 @@ def ws_authenticated(method: FuncT) -> FuncT:
 
     setattr(wrapper, "__allow_unauthenticated", False)
 
-    return cast(FuncT, wrapper)
+    return cast("FuncT", wrapper)

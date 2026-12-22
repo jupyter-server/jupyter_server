@@ -207,6 +207,7 @@ JUPYTER_SERVICE_HANDLERS = {
 
 # Added for backwards compatibility from classic notebook server.
 DEFAULT_SERVER_PORT = DEFAULT_JUPYTER_SERVER_PORT
+WILDCARD_IPS = ("0.0.0.0", "::")  # noqa: S104
 
 # -----------------------------------------------------------------------------
 # Helper functions
@@ -391,7 +392,7 @@ class ServerWebApplication(web.Application):
             localedir=os.path.join(base_dir, "jupyter_server/i18n"),
             fallback=True,
         )
-        env.install_gettext_translations(nbui, newstyle=False)
+        env.install_gettext_translations(nbui, newstyle=False)  # type: ignore[attr-defined]
 
         if sys_info["commit_source"] == "repository":
             # don't cache (rely on 304) when working from master
@@ -457,6 +458,7 @@ class ServerWebApplication(web.Application):
             "websocket_ping_timeout": websocket_ping_timeout,
             # handlers
             "extra_services": extra_services,
+            "nbconvert_csp_sandbox": jupyter_app.nbconvert_csp_sandbox,
             # Jupyter stuff
             "started": now,
             # place for extensions to register activity
@@ -558,9 +560,7 @@ class ServerWebApplication(web.Application):
         sources.extend(self.settings["last_activity_times"].values())
         return max(sources)
 
-    def _check_handler_auth(
-        self, matcher: t.Union[str, Matcher], handler: type[web.RequestHandler]
-    ):
+    def _check_handler_auth(self, matcher: str | Matcher, handler: type[web.RequestHandler]):
         missing_authentication = []
         for method_name in handler.SUPPORTED_METHODS:
             method = getattr(handler, method_name.lower())
@@ -879,8 +879,8 @@ class ServerApp(JupyterApp):
     )
     examples = _examples
 
-    flags = Dict(flags)  # type:ignore[assignment]
-    aliases = Dict(aliases)  # type:ignore[assignment]
+    flags = Dict(flags)
+    aliases = Dict(aliases)
 
     classes = [
         KernelManager,
@@ -1037,7 +1037,7 @@ class ServerApp(JupyterApp):
 
     @validate("ip")
     def _validate_ip(self, proposal: t.Any) -> str:
-        value = t.cast(str, proposal["value"])
+        value = t.cast("str", proposal["value"])
         if value == "*":
             value = ""
         return value
@@ -1169,6 +1169,7 @@ class ServerApp(JupyterApp):
             self._write_cookie_secret_file(key)
         h = hmac.new(key, digestmod=hashlib.sha256)
         h.update(self.password.encode())
+        h = self.identity_provider.cookie_secret_hook(h)
         return h.digest()
 
     def _write_cookie_secret_file(self, secret: bytes) -> None:
@@ -1215,7 +1216,7 @@ class ServerApp(JupyterApp):
     )
 
     @default("min_open_files_limit")
-    def _default_min_open_files_limit(self) -> t.Optional[int]:
+    def _default_min_open_files_limit(self) -> int | None:
         if resource is None:
             # Ignoring min_open_files_limit because the limit cannot be adjusted (for example, on Windows)
             return None  # type:ignore[unreachable]
@@ -1275,7 +1276,7 @@ class ServerApp(JupyterApp):
     )
 
     def _warn_deprecated_config(
-        self, change: t.Any, clsname: str, new_name: t.Optional[str] = None
+        self, change: t.Any, clsname: str, new_name: str | None = None
     ) -> None:
         """Warn on deprecated config."""
         if new_name is None:
@@ -1539,7 +1540,7 @@ class ServerApp(JupyterApp):
 
     @validate("base_url")
     def _update_base_url(self, proposal: t.Any) -> str:
-        value = t.cast(str, proposal["value"])
+        value = t.cast("str", proposal["value"])
         if not value.startswith("/"):
             value = "/" + value
         if not value.endswith("/"):
@@ -1605,6 +1606,15 @@ class ServerApp(JupyterApp):
         help="""If True, display controls to shut down the Jupyter server, such as menu items or buttons.""",
     )
 
+    nbconvert_csp_sandbox = Bool(
+        True,
+        config=True,
+        help=_i18n(
+            "If True, add a 'sandbox' directive to the Content-Security-Policy header for nbconvert-served pages, "
+            "confining any JavaScript to a unique origin so it cannot interact with the Jupyter server."
+        ),
+    )
+
     contents_manager_class = Type(
         default_value=AsyncLargeFileManager,
         klass=ContentsManager,
@@ -1619,7 +1629,7 @@ class ServerApp(JupyterApp):
     )
 
     @default("kernel_manager_class")
-    def _default_kernel_manager_class(self) -> t.Union[str, type[AsyncMappingKernelManager]]:
+    def _default_kernel_manager_class(self) -> str | type[AsyncMappingKernelManager]:
         if self.gateway_config.gateway_enabled:
             return "jupyter_server.gateway.managers.GatewayMappingKernelManager"
         return AsyncMappingKernelManager
@@ -1630,7 +1640,7 @@ class ServerApp(JupyterApp):
     )
 
     @default("session_manager_class")
-    def _default_session_manager_class(self) -> t.Union[str, type[SessionManager]]:
+    def _default_session_manager_class(self) -> str | type[SessionManager]:
         if self.gateway_config.gateway_enabled:
             return "jupyter_server.gateway.managers.GatewaySessionManager"
         return SessionManager
@@ -1644,22 +1654,26 @@ class ServerApp(JupyterApp):
     @default("kernel_websocket_connection_class")
     def _default_kernel_websocket_connection_class(
         self,
-    ) -> t.Union[str, type[ZMQChannelsWebsocketConnection]]:
+    ) -> str | type[ZMQChannelsWebsocketConnection]:
         if self.gateway_config.gateway_enabled:
             return "jupyter_server.gateway.connections.GatewayWebSocketConnection"
         return ZMQChannelsWebsocketConnection
 
     websocket_ping_interval = Integer(
+        default_value=None,
+        allow_none=True,
         config=True,
         help="""
             Configure the websocket ping interval in seconds.
 
-            Websockets are long-lived connections that are used by some Jupyter
-            Server extensions.
+            Websockets are long-lived connections that are used by kernels,
+            terminals and some Jupyter Server extensions.
 
             Periodic pings help to detect disconnected clients and keep the
-            connection active. If this is set to None, then no pings will be
-            performed.
+            connection active. Set this to 0 to disable pings. If this is None,
+            kernel and terminal websockets, and extension websockets that use
+            ``WebSocketMixin``, send a ping every 30 seconds. Other websockets
+            do not send pings.
 
             When a ping is sent, the client has ``websocket_ping_timeout``
             seconds to respond. If no response is received within this period,
@@ -1667,13 +1681,29 @@ class ServerApp(JupyterApp):
         """,
     )
     websocket_ping_timeout = Integer(
+        default_value=None,
+        allow_none=True,
         config=True,
         help="""
             Configure the websocket ping timeout in seconds.
 
+            Set this to 0 to keep a connection open when the client stops
+            answering pings (with Tornado older than 6.5, this holds only for
+            kernel and terminal websockets). If this is None, kernel and
+            terminal websockets close the connection when the client has not
+            answered for three ping intervals, and for at least 30 seconds.
+
             See ``websocket_ping_interval`` for details.
         """,
     )
+
+    @observe("websocket_ping_interval", "websocket_ping_timeout")
+    def _warn_websocket_ping_in_milliseconds(self, change: t.Any) -> None:
+        if change.new is not None and change.new >= 1000:
+            self.log.warning(
+                f"ServerApp.{change.name} is in seconds, so {change.new} means"
+                f" {change.new / 3600:.1f} hours. Divide a value in milliseconds by 1000."
+            )
 
     config_manager_class = Type(
         default_value=ConfigManager,
@@ -1695,7 +1725,7 @@ class ServerApp(JupyterApp):
     )
 
     @default("kernel_spec_manager_class")
-    def _default_kernel_spec_manager_class(self) -> t.Union[str, type[KernelSpecManager]]:
+    def _default_kernel_spec_manager_class(self) -> str | type[KernelSpecManager]:
         if self.gateway_config.gateway_enabled:
             return "jupyter_server.gateway.managers.GatewayKernelSpecManager"
         return KernelSpecManager
@@ -2048,7 +2078,7 @@ class ServerApp(JupyterApp):
         """Get the Extension that started this server."""
         return self._starter_app
 
-    def parse_command_line(self, argv: t.Optional[list[str]] = None) -> None:
+    def parse_command_line(self, argv: list[str] | None = None) -> None:
         """Parse the command line options."""
         super().parse_command_line(argv)
 
@@ -2158,7 +2188,7 @@ class ServerApp(JupyterApp):
             # non-default login handler ignored because also explicitly set identity provider
             self.log.warning(
                 f"Ignoring deprecated config ServerApp.login_handler_class={self.login_handler_class}."
-                " Superseded by ServerApp.identity_provider_class={self.identity_provider_class}."
+                f" Superseded by ServerApp.identity_provider_class={self.identity_provider_class}."
             )
         self.identity_provider = self.identity_provider_class(**identity_provider_kwargs)
 
@@ -2335,31 +2365,34 @@ class ServerApp(JupyterApp):
         soft = self.min_open_files_limit
         hard = old_hard
         if soft is not None and old_soft < soft:
-            if hard < soft:
-                hard = soft
+            hard = max(hard, soft)
             self.log.debug(
                 f"Raising open file limit: soft {old_soft}->{soft}; hard {old_hard}->{hard}"
             )
             resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
     def _get_urlparts(
-        self, path: t.Optional[str] = None, include_token: bool = False
+        self,
+        path: str | None = None,
+        include_token: bool = False,
+        ip: str | None = None,
     ) -> urllib.parse.ParseResult:
         """Constructs a urllib named tuple, ParseResult,
         with default values set by server config.
         The returned tuple can be manipulated using the `_replace` method.
         """
+        if ip is None:
+            ip = self.ip
         if self.sock:
             scheme = "http+unix"
             netloc = urlencode_unix_socket_path(self.sock)
         else:
-            if not self.ip:
+            # Empty string means "unset", fallback to localhost so the url
+            # is valid e.g. in k8s where gethostname() != localhost #743
+            if not ip:
                 ip = "localhost"
-            # Handle nonexplicit hostname.
-            elif self.ip in ("0.0.0.0", "::"):  # noqa: S104
-                ip = "%s" % socket.gethostname()
             else:
-                ip = f"[{self.ip}]" if ":" in self.ip else self.ip
+                ip = f"[{ip}]" if ":" in ip else ip
             netloc = f"{ip}:{self.port}"
             scheme = "https" if self.certfile else "http"
         if not path:
@@ -2411,16 +2444,31 @@ class ServerApp(JupyterApp):
 
     @property
     def connection_url(self) -> str:
-        urlparts = self._get_urlparts(path=self.base_url)
+        """Return a connectable URL, replacing wildcard addresses with the hostname."""
+        ip = socket.gethostname() if self.ip in WILDCARD_IPS else None
+        urlparts = self._get_urlparts(path=self.base_url, ip=ip)
         return urlparts.geturl()
+
+    @property
+    def connect_url(self) -> str:
+        """Human readable string with URLs for connecting to the running
+        Jupyter Server.
+
+        If `ip` is the wildcard address, add a text hint but keep
+        the machine hostname in the link as 0.0.0.0 is not connectable.
+        """
+        if self.ip not in WILDCARD_IPS:
+            return self.display_url
+        public = self._get_urlparts(include_token=True, ip=socket.gethostname()).geturl()
+        hint = _i18n(
+            "The server is listening on all interfaces, "
+            "so any hostname or IP of this machine will work."
+        )
+        return f"{public}\n    {self.local_url}\n{hint}"
 
     def init_signal(self) -> None:
         """Initialize signal handlers."""
-        if (
-            not sys.platform.startswith("win")
-            and sys.stdin  # type:ignore[truthy-bool]
-            and sys.stdin.isatty()
-        ):
+        if not sys.platform.startswith("win") and sys.stdin and sys.stdin.isatty():
             signal.signal(signal.SIGINT, self._handle_sigint)
         signal.signal(signal.SIGTERM, self._signal_stop)
         if hasattr(signal, "SIGUSR1"):
@@ -2473,7 +2521,7 @@ class ServerApp(JupyterApp):
         no = _i18n("n")
         sys.stdout.write(_i18n("Shut down this Jupyter server (%s/[%s])? ") % (yes, no))
         sys.stdout.flush()
-        r, w, x = select.select([sys.stdin], [], [], 5)
+        r, _w, _x = select.select([sys.stdin], [], [], 5)
         if r:
             line = sys.stdin.readline()
             if line.lower().startswith(yes) and no not in line.lower():
@@ -2676,8 +2724,19 @@ class ServerApp(JupyterApp):
 
     def _bind_http_server_tcp(self) -> bool:
         """Bind a tcp server."""
-        self.http_server.listen(self.port, self.ip)
-        return True
+        try:
+            self.http_server.listen(self.port, self.ip)
+        except OSError as e:
+            if e.errno == errno.EADDRINUSE:
+                self.log.warning(_i18n("The port %i is already in use.") % self.port)
+                return False
+            elif e.errno in (errno.EACCES, getattr(errno, "WSAEACCES", errno.EACCES)):
+                self.log.warning(_i18n("Permission to listen on port %i denied.") % self.port)
+                return False
+            else:
+                raise
+        else:
+            return True
 
     def _find_http_port(self) -> None:
         """Find an available http port."""
@@ -2686,7 +2745,11 @@ class ServerApp(JupyterApp):
         for port in random_ports(self.port, self.port_retries + 1):
             try:
                 sockets = bind_sockets(port, self.ip)
-                sockets[0].close()
+                # When port=0 the OS assigns a free port, so we read it back here.
+                if port == 0:
+                    port = sockets[0].getsockname()[1]
+                for s in sockets:
+                    s.close()
             except OSError as e:
                 if e.errno == errno.EADDRINUSE:
                     if self.port_retries:
@@ -2774,7 +2837,7 @@ class ServerApp(JupyterApp):
     @catch_config_error
     def initialize(
         self,
-        argv: t.Optional[list[str]] = None,
+        argv: list[str] | None = None,
         find_extensions: bool = True,
         new_httpserver: bool = True,
         starter_extension: t.Any = None,
@@ -2870,7 +2933,7 @@ class ServerApp(JupyterApp):
 
     def running_server_info(self, kernel_count: bool = True) -> str:
         """Return the current working directory and the server url information"""
-        info = t.cast(str, self.contents_manager.info_string()) + "\n"
+        info = t.cast("str", self.contents_manager.info_string()) + "\n"
         if kernel_count:
             n_kernels = len(self.kernel_manager.list_kernel_ids())
             kernel_msg = trans.ngettext("%d active kernel", "%d active kernels", n_kernels)
@@ -3020,7 +3083,7 @@ class ServerApp(JupyterApp):
             if e.errno != errno.ENOENT:
                 raise
 
-    def _prepare_browser_open(self) -> tuple[str, t.Optional[str]]:
+    def _prepare_browser_open(self) -> tuple[str, str | None]:
         """Prepare to open the browser."""
         if not self.use_redirect_file:
             uri = self.default_url[len(self.base_url) :]
@@ -3109,9 +3172,16 @@ class ServerApp(JupyterApp):
         if self.open_browser and not self.sock:
             self.launch_browser()
 
-        if self.identity_provider.token and self.identity_provider.token_generated:
-            # log full URL with generated token, so there's a copy/pasteable link
-            # with auth info.
+        generated_token = bool(
+            self.identity_provider.token and self.identity_provider.token_generated
+        )
+        non_token_auth_on_wildcard = (
+            not self.identity_provider.token
+            and self.identity_provider.auth_enabled
+            and self.ip in WILDCARD_IPS
+        )
+        if generated_token or non_token_auth_on_wildcard:
+            # Log the generated token or a connectable hostname for non-token authentication.
             if self.sock:
                 self.log.critical(
                     "\n".join(
@@ -3132,7 +3202,7 @@ class ServerApp(JupyterApp):
                     message = [
                         "\n",
                         _i18n("To access the server, copy and paste one of these URLs:"),
-                        "    %s" % self.display_url,
+                        "    %s" % self.connect_url,
                     ]
                 else:
                     message = [
@@ -3144,7 +3214,7 @@ class ServerApp(JupyterApp):
                         _i18n(
                             "Or copy and paste one of these URLs:",
                         ),
-                        "    %s" % self.display_url,
+                        "    %s" % self.connect_url,
                     ]
 
                 self.log.critical("\n".join(message))
@@ -3237,7 +3307,7 @@ class ServerApp(JupyterApp):
 
 
 def list_running_servers(
-    runtime_dir: t.Optional[str] = None, log: t.Optional[logging.Logger] = None
+    runtime_dir: str | None = None, log: logging.Logger | None = None
 ) -> t.Generator[t.Any, None, None]:
     """Iterate over the server info files of running Jupyter servers.
 

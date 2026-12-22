@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from jupyter_core.utils import ensure_async
 from tornado import web, websocket
@@ -56,11 +56,27 @@ class SubscribeWebsocket(
     async def event_listener(
         self, logger: jupyter_events.logger.EventLogger, schema_id: str, data: dict[str, Any]
     ) -> None:
-        """Write an event message."""
-        capsule = dict(schema_id=schema_id, **data)
-        self.write_message(json.dumps(capsule))
+        """Write an event message to the subscribed WebSocket.
 
-    def open(self):
+        If the underlying socket has already been closed — typically
+        because the peer disappeared without a clean close handshake, so
+        ``on_close`` never fired — Tornado raises
+        :class:`~tornado.websocket.WebSocketClosedError` from
+        ``write_message``; in that case ``event_listener`` will remove itself from the logger
+        so subsequent events don't fan out one failing task per stale
+        subscriber.
+        """
+        capsule = dict(schema_id=schema_id, **data)
+        try:
+            self.write_message(json.dumps(capsule))
+        except websocket.WebSocketClosedError:
+            self.log.debug(
+                "Event WebSocket for %s is closed; removing stale listener",
+                schema_id,
+            )
+            self.event_logger.remove_listener(listener=self.event_listener)
+
+    def open(self) -> None:  # type: ignore[override]
         """Routes events that are emitted by Jupyter Server's
         EventBus to a WebSocket client in the browser.
         """
@@ -81,18 +97,18 @@ def validate_model(
         if key not in data:
             message = f"Missing `{key}` in the JSON request body."
             raise Exception(message)
-    schema_id = cast(str, data.get("schema_id"))
+    schema_id = cast("str", data.get("schema_id"))
     # The case where a given schema_id isn't found,
     # jupyter_events raises a useful error, so there's no need to
     # handle that case here.
     schema = registry.get(schema_id)
-    version = str(cast(str, data.get("version")))
-    if schema.version != version:
+    version = str(cast("str", data.get("version")))
+    if str(schema.version) != version:
         message = f"Unregistered version: {version!r}≠{schema.version!r} for `{schema_id}`"
         raise Exception(message)
 
 
-def get_timestamp(data: dict[str, Any]) -> Optional[datetime]:
+def get_timestamp(data: dict[str, Any]) -> datetime | None:
     """Parses timestamp from the JSON request body"""
     try:
         if "timestamp" in data:
@@ -126,7 +142,7 @@ class EventHandler(APIHandler):
         try:
             validate_model(payload, self.event_logger.schemas)
             self.event_logger.emit(
-                schema_id=cast(str, payload.get("schema_id")),
+                schema_id=cast("str", payload.get("schema_id")),
                 data=cast("dict[str, Any]", payload.get("data")),
                 timestamp_override=get_timestamp(payload),
             )

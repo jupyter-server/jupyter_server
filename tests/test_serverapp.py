@@ -1,3 +1,4 @@
+import errno
 import getpass
 import json
 import logging
@@ -5,7 +6,7 @@ import os
 import pathlib
 import sys
 import warnings
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from jupyter_core.application import NoStart
@@ -316,10 +317,25 @@ def test_resolve_file_to_run_and_root_dir(prefix_path, root_dir, file_to_run, ex
             "http+unix://%2Ftmp%2Fjp-test.sock/",
         ),
         (
+            # https://github.com/jupyter-server/jupyter_server/issues/743
             {"ip": ""},
             "http://localhost:8888/?token=<generated>",
             "http://127.0.0.1:8888/?token=<generated>",
             "http://localhost:8888/",
+        ),
+        (
+            # https://github.com/jupyterlab/jupyterlab/issues/15520
+            {"ip": "0.0.0.0"},
+            "http://0.0.0.0:8888/?token=<generated>",
+            "http://127.0.0.1:8888/?token=<generated>",
+            "http://myhost:8888/",
+        ),
+        (
+            # https://github.com/jupyterlab/jupyterlab/issues/15520
+            {"ip": "::"},
+            "http://[::]:8888/?token=<generated>",
+            "http://[::1]:8888/?token=<generated>",
+            "http://myhost:8888/",
         ),
     ],
 )
@@ -337,9 +353,89 @@ def test_urls(config, public_url, local_url, connection_url):
         connection_url = connection_url.replace("<generated>", token)
     assert serverapp.public_url == public_url
     assert serverapp.local_url == local_url
-    assert serverapp.connection_url == connection_url
+    with patch("socket.gethostname", return_value="myhost"):
+        assert serverapp.connection_url == connection_url
     # Cleanup singleton after test.
     ServerApp.clear_instance()
+
+
+@pytest.mark.parametrize(
+    "config,connect_url",
+    [
+        # Non-wildcard addresses: mirrors display_url.
+        (
+            {"ip": ""},
+            "http://localhost:8888/?token=<generated>\n    http://127.0.0.1:8888/?token=<generated>",
+        ),
+        (
+            {"ip": "127.0.0.1"},
+            "http://127.0.0.1:8888/?token=<generated>",
+        ),
+        # Sockets: mirrors display_url.
+        (
+            {"sock": "/tmp/jp-test.sock"},
+            "http+unix://%2Ftmp%2Fjp-test.sock/?token=<generated>",
+        ),
+        # Wildcard addresses are not connectable: use the machine's
+        # hostname instead, with a trailing note that any address works.
+        (
+            {"ip": "0.0.0.0"},
+            "http://myhost:8888/?token=<generated>\n"
+            "    http://127.0.0.1:8888/?token=<generated>\n"
+            "The server is listening on all interfaces, "
+            "so any hostname or IP of this machine will work.",
+        ),
+        # Wildcard but ipv6
+        (
+            {"ip": "::"},
+            "http://myhost:8888/?token=<generated>\n"
+            "    http://[::1]:8888/?token=<generated>\n"
+            "The server is listening on all interfaces, "
+            "so any hostname or IP of this machine will work.",
+        ),
+    ],
+)
+def test_connect_url(config, connect_url):
+    # Verify we're working with a clean instance.
+    ServerApp.clear_instance()
+    serverapp = ServerApp.instance(**config)
+    serverapp.init_configurables()
+    token = serverapp.identity_provider.token
+    if serverapp.identity_provider.token_generated:
+        connect_url = connect_url.replace("<generated>", token)
+
+    with patch("socket.gethostname", return_value="myhost"):
+        assert serverapp.connect_url == connect_url
+
+    # The wildcard address is never advertised as connectable.
+    assert "0.0.0.0" not in serverapp.connect_url
+    assert "[::]" not in serverapp.connect_url
+    # Cleanup singleton after test.
+    ServerApp.clear_instance()
+
+
+def test_password_auth_logs_connect_url_for_wildcard():
+    config = Config()
+    config.PasswordIdentityProvider.hashed_password = "configured-password-hash"
+    app = ServerApp(
+        ip="0.0.0.0",
+        port=8889,
+        allow_root=True,
+        open_browser=False,
+        no_browser_open_file=True,
+        config=config,
+    )
+    app.init_configurables()
+    assert not app.identity_provider.token
+
+    with (
+        patch("socket.gethostname", return_value="myhost"),
+        patch.object(app, "write_server_info_file"),
+        patch.object(app.log, "critical") as log_critical,
+    ):
+        app.start_app()
+
+    assert any(f"http://myhost:{app.port}/" in call.args[0] for call in log_critical.call_args_list)
 
 
 # Preferred dir tests
@@ -616,6 +712,17 @@ async def test_browser_open_files(jp_configurable_serverapp, should_exist, caplo
     assert url_messages if should_exist else not url_messages
 
 
+def test_browser_open_file_uses_hostname_for_wildcard(jp_configurable_serverapp):
+    app = jp_configurable_serverapp(ip="0.0.0.0")
+
+    with patch("socket.gethostname", return_value="myhost"):
+        app.write_browser_open_file()
+
+    browser_open_file = pathlib.Path(app.browser_open_file).read_text(encoding="utf-8")
+    assert "http://myhost:" in browser_open_file
+    assert "http://0.0.0.0:" not in browser_open_file
+
+
 def test_deprecated_notebook_dir_priority(jp_configurable_serverapp, tmp_path):
     notebook_dir = tmp_path / "notebook"
     notebook_dir.mkdir()
@@ -661,3 +768,106 @@ def test():
 )
 def test_tornado_authentication_detection(method, expected):
     assert _has_tornado_web_authenticated(method) == expected
+
+
+def test_find_http_port_zero_resolves_real_port(jp_configurable_serverapp):
+    """port=0 should resolve to the real OS-assigned port, not stay 0 (#1650)."""
+    app = jp_configurable_serverapp()
+    app.port = 0
+    app._find_http_port()
+    assert app.port != 0
+
+
+def test_bind_http_server_tcp_success(jp_configurable_serverapp):
+    """Normal case: listen succeeds, returns True."""
+    app = jp_configurable_serverapp()
+    mock_server = MagicMock()
+    with patch.object(
+        type(app), "http_server", new_callable=lambda: property(lambda self: mock_server)
+    ):
+        assert app._bind_http_server_tcp() is True
+        mock_server.listen.assert_called_once_with(app.port, app.ip)
+
+
+def test_bind_http_server_tcp_eaddrinuse(jp_configurable_serverapp):
+    """EADDRINUSE: returns False instead of crashing with a traceback."""
+    app = jp_configurable_serverapp()
+    mock_server = MagicMock()
+    mock_server.listen.side_effect = OSError(errno.EADDRINUSE, "Address already in use")
+    with patch.object(
+        type(app), "http_server", new_callable=lambda: property(lambda self: mock_server)
+    ):
+        assert app._bind_http_server_tcp() is False
+
+
+def test_bind_http_server_tcp_eacces(jp_configurable_serverapp):
+    """EACCES: returns False instead of crashing with a traceback."""
+    app = jp_configurable_serverapp()
+    mock_server = MagicMock()
+    mock_server.listen.side_effect = OSError(errno.EACCES, "Permission denied")
+    with patch.object(
+        type(app), "http_server", new_callable=lambda: property(lambda self: mock_server)
+    ):
+        assert app._bind_http_server_tcp() is False
+
+
+def test_bind_http_server_tcp_unexpected_oserror(jp_configurable_serverapp):
+    """Unexpected OSError: re-raised, not silently swallowed."""
+    app = jp_configurable_serverapp()
+    mock_server = MagicMock()
+    mock_server.listen.side_effect = OSError(errno.ENOENT, "No such file or directory")
+    with patch.object(
+        type(app), "http_server", new_callable=lambda: property(lambda self: mock_server)
+    ):
+        with pytest.raises(OSError, match="No such file or directory"):
+            app._bind_http_server_tcp()
+
+
+def test_bind_http_server_tcp_eaddrinuse_logs_warning(jp_configurable_serverapp, caplog):
+    """EADDRINUSE: logs a warning mentioning the port."""
+    app = jp_configurable_serverapp()
+    mock_server = MagicMock()
+    mock_server.listen.side_effect = OSError(errno.EADDRINUSE, "Address already in use")
+    with patch.object(
+        type(app), "http_server", new_callable=lambda: property(lambda self: mock_server)
+    ):
+        with caplog.at_level(logging.WARNING):
+            app._bind_http_server_tcp()
+    assert any("already in use" in rec.message for rec in caplog.records)
+
+
+def test_bind_http_server_tcp_eacces_logs_warning(jp_configurable_serverapp, caplog):
+    """EACCES: logs a warning mentioning permission denied."""
+    app = jp_configurable_serverapp()
+    mock_server = MagicMock()
+    mock_server.listen.side_effect = OSError(errno.EACCES, "Permission denied")
+    with patch.object(
+        type(app), "http_server", new_callable=lambda: property(lambda self: mock_server)
+    ):
+        with caplog.at_level(logging.WARNING):
+            app._bind_http_server_tcp()
+    assert any("denied" in rec.message.lower() for rec in caplog.records)
+
+
+@pytest.mark.parametrize("trait", ["websocket_ping_interval", "websocket_ping_timeout"])
+@pytest.mark.parametrize("value, warns", [(30, False), (30000, True)])
+def test_websocket_ping_in_milliseconds_logs_warning(
+    jp_configurable_serverapp, caplog, trait, value, warns
+):
+    app = jp_configurable_serverapp()
+    with caplog.at_level(logging.WARNING):
+        setattr(app, trait, value)
+    assert any(f"ServerApp.{trait} is in seconds" in rec.message for rec in caplog.records) == warns
+
+
+def test_bind_http_server_eaddrinuse_exits_cleanly(jp_configurable_serverapp):
+    """Integration: _bind_http_server calls exit(1) when TCP bind returns False."""
+    app = jp_configurable_serverapp()
+    mock_server = MagicMock()
+    mock_server.listen.side_effect = OSError(errno.EADDRINUSE, "Address already in use")
+    with patch.object(
+        type(app), "http_server", new_callable=lambda: property(lambda self: mock_server)
+    ):
+        with patch.object(app, "exit") as mock_exit:
+            app._bind_http_server()
+            mock_exit.assert_called_once_with(1)

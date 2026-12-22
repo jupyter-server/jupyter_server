@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import os
-import pathlib  # noqa: TCH003
+import pathlib  # noqa: TC003
 import sys
+import time
 import typing as t
 import warnings
 from collections import defaultdict
@@ -36,6 +37,7 @@ from tornado.ioloop import IOLoop, PeriodicCallback
 from traitlets import (
     Any,
     Bool,
+    CaselessStrEnum,
     Dict,
     Float,
     Instance,
@@ -65,6 +67,18 @@ class MappingKernelManager(MultiKernelManager):
         return "jupyter_client.ioloop.IOLoopKernelManager"
 
     kernel_argv = List(Unicode())
+
+    transport_encryption = CaselessStrEnum(
+        ["disabled", "auto", "required"],
+        default_value="disabled",
+        config=True,
+        help=(
+            "Transport encryption policy for manager-provisioned CurveZMQ keys for all managed kernels. "
+            "'disabled' (default) does not provision Curve credentials, 'auto' provisions when the kernelspec "
+            "declares support, and 'required' enforces provisioning and fails kernel startup if encryption "
+            "cannot be applied."
+        ),
+    )
 
     root_dir = Unicode(config=True)
 
@@ -203,6 +217,13 @@ class MappingKernelManager(MultiKernelManager):
             os_path = os.path.dirname(os_path)
         return os_path
 
+    def _kernel_start_kwargs(self, **kwargs: t.Any) -> dict[str, t.Any]:
+        """Build kernel launch kwargs with server-level policy applied."""
+        launch_kwargs = dict(kwargs)
+        if self.transport_encryption != "disabled":
+            launch_kwargs["transport_encryption"] = self.transport_encryption
+        return launch_kwargs
+
     async def _remove_kernel_when_ready(self, kernel_id, kernel_awaitable):
         """Remove a kernel when it is ready."""
         await super()._remove_kernel_when_ready(kernel_id, kernel_awaitable)
@@ -212,7 +233,7 @@ class MappingKernelManager(MultiKernelManager):
     # TODO: DEC 2022: Revise the type-ignore once the signatures have been changed upstream
     # https://github.com/jupyter/jupyter_client/pull/905
     async def _async_start_kernel(  # type:ignore[override]
-        self, *, kernel_id: str | None = None, path: ApiPath | None = None, **kwargs: str
+        self, *, kernel_id: str | None = None, path: ApiPath | None = None, **kwargs: t.Any
     ) -> str:
         """Start a kernel for a session and return its kernel_id.
 
@@ -230,6 +251,7 @@ class MappingKernelManager(MultiKernelManager):
             an existing kernel is returned, but it may be checked in the future.
         """
         if kernel_id is None or kernel_id not in self:
+            kwargs = self._kernel_start_kwargs(**kwargs)
             if path is not None:
                 kwargs["cwd"] = self.cwd_for_path(path, env=kwargs.get("env", {}))
             if kernel_id is not None:
@@ -247,7 +269,7 @@ class MappingKernelManager(MultiKernelManager):
             self.log.debug(
                 "Kernel args (excluding env): %r", {k: v for k, v in kwargs.items() if k != "env"}
             )
-            env = kwargs.get("env", None)
+            env = kwargs.get("env")
             if env and isinstance(env, dict):  # type:ignore[unreachable]
                 self.log.debug("Kernel argument 'env' passed with: %r", list(env.keys()))  # type:ignore[unreachable]
 
@@ -278,15 +300,18 @@ class MappingKernelManager(MultiKernelManager):
     async def _finish_kernel_start(self, kernel_id):
         """Handle a kernel that finishes starting."""
         km = self.get_kernel(kernel_id)
+        self.log.debug("Waiting for kernel %s", kernel_id)
         if hasattr(km, "ready"):
             ready = km.ready
             if not isinstance(ready, asyncio.Future):
                 ready = asyncio.wrap_future(ready)
             try:
-                await ready
+                # Shutdown cancels this task; without the shield that would cancel km.ready for every other awaiter.
+                await asyncio.shield(ready)
             except Exception:
                 self.log.exception("Error waiting for kernel manager ready")
                 return
+        self.log.debug("Kernel %s ready", kernel_id)
 
         self._kernel_ports[kernel_id] = km.ports
         self.start_watching_activity(kernel_id)
@@ -444,7 +469,7 @@ class MappingKernelManager(MultiKernelManager):
             self, kernel_id, now=now, restart=restart
         )
 
-    shutdown_kernel = _async_shutdown_kernel
+    shutdown_kernel = _async_shutdown_kernel  # type: ignore[assignment]
 
     async def _async_restart_kernel(self, kernel_id, now=False):
         """Restart a kernel by kernel_id"""
@@ -490,10 +515,11 @@ class MappingKernelManager(MultiKernelManager):
         # Re-establish activity watching if ports have changed...
         if self._get_changed_ports(kernel_id) is not None:
             self.stop_watching_activity(kernel_id)
+            self.execution_state = "starting"
             self.start_watching_activity(kernel_id)
         return future
 
-    restart_kernel = _async_restart_kernel
+    restart_kernel = _async_restart_kernel  # type: ignore[assignment]
 
     def notify_connect(self, kernel_id):
         """Notice a new connection to a kernel"""
@@ -585,9 +611,9 @@ class MappingKernelManager(MultiKernelManager):
         - update last_activity on every message
         - record execution_state from status messages
         """
+        self.log.debug("Watching kernel activity: %s", kernel_id)
         kernel = self._kernels[kernel_id]
         # add busy/activity markers:
-        kernel.execution_state = "starting"
         kernel.reason = ""
         kernel.last_activity = utcnow()
         kernel._activity_stream = kernel.connect_iopub()
@@ -598,7 +624,7 @@ class MappingKernelManager(MultiKernelManager):
 
         def record_activity(msg_list):
             """Record an IOPub message arriving from a kernel"""
-            idents, fed_msg_list = session.feed_identities(msg_list)
+            _idents, fed_msg_list = session.feed_identities(msg_list)
             msg = session.deserialize(fed_msg_list, content=False)
 
             msg_type = msg["header"]["msg_type"]
@@ -740,7 +766,7 @@ class MappingKernelManager(MultiKernelManager):
 
 # AsyncMappingKernelManager inherits as much as possible from MappingKernelManager,
 # overriding only what is different.
-class AsyncMappingKernelManager(MappingKernelManager, AsyncMultiKernelManager):  # type:ignore[misc]
+class AsyncMappingKernelManager(MappingKernelManager, AsyncMultiKernelManager):
     """An asynchronous mapping kernel manager."""
 
     @default("kernel_manager_class")

@@ -11,7 +11,7 @@ import os
 from queue import Empty, Queue
 from threading import Thread
 from time import monotonic
-from typing import TYPE_CHECKING, Any, Optional, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import websocket
 from jupyter_client.asynchronous.client import AsyncKernelClient
@@ -41,7 +41,7 @@ class GatewayMappingKernelManager(AsyncMappingKernelManager):
     """Kernel manager that supports remote kernels hosted by Jupyter Kernel or Enterprise Gateway."""
 
     # We'll maintain our own set of kernel ids
-    _kernels: dict[str, GatewayKernelManager] = {}  # type:ignore[assignment]
+    _kernels: dict[str, GatewayKernelManager] = {}
 
     @default("kernel_manager_class")
     def _default_kernel_manager_class(self):
@@ -65,7 +65,7 @@ class GatewayMappingKernelManager(AsyncMappingKernelManager):
         except KeyError:
             pass
 
-    async def start_kernel(self, *, kernel_id=None, path=None, **kwargs):
+    async def start_kernel(self, *, kernel_id=None, path=None, **kwargs):  # type: ignore[override]
         """Start a kernel for a session and return its kernel_id.
 
         Parameters
@@ -160,7 +160,7 @@ class GatewayMappingKernelManager(AsyncMappingKernelManager):
                     culled_ids.append(kid)  # TODO: Figure out what do with these.
         return list(kernel_models.values())
 
-    async def shutdown_kernel(self, kernel_id, now=False, restart=False):
+    async def shutdown_kernel(self, kernel_id, now=False, restart=False):  # type: ignore[override]
         """Shutdown a kernel by its kernel uuid.
 
         Parameters
@@ -176,7 +176,7 @@ class GatewayMappingKernelManager(AsyncMappingKernelManager):
         await ensure_async(km.shutdown_kernel(now=now, restart=restart))
         self.remove_kernel(kernel_id)
 
-    async def restart_kernel(self, kernel_id, now=False, **kwargs):
+    async def restart_kernel(self, kernel_id, now=False, **kwargs):  # type: ignore[override]
         """Restart a kernel by its kernel uuid.
 
         Parameters
@@ -187,7 +187,7 @@ class GatewayMappingKernelManager(AsyncMappingKernelManager):
         km = self.get_kernel(kernel_id)
         await ensure_async(km.restart_kernel(now=now, **kwargs))
 
-    async def interrupt_kernel(self, kernel_id, **kwargs):
+    async def interrupt_kernel(self, kernel_id, **kwargs):  # type: ignore[override]
         """Interrupt a kernel by its kernel uuid.
 
         Parameters
@@ -198,7 +198,7 @@ class GatewayMappingKernelManager(AsyncMappingKernelManager):
         km = self.get_kernel(kernel_id)
         await ensure_async(km.interrupt_kernel())
 
-    async def shutdown_all(self, now=False):
+    async def shutdown_all(self, now=False):  # type: ignore[override]
         """Shutdown all kernels."""
         kids = list(self._kernels)
         for kernel_id in kids:
@@ -272,7 +272,7 @@ class GatewayKernelSpecManager(KernelSpecManager):
 
         return self.base_endpoint
 
-    async def get_all_specs(self):
+    async def get_all_specs(self):  # type: ignore[override]
         """Get all of the kernel specs for the gateway."""
         fetched_kspecs = await self.list_kernel_specs()
 
@@ -303,7 +303,7 @@ class GatewayKernelSpecManager(KernelSpecManager):
         kernel_specs = self._replace_path_kernelspec_resources(kernel_specs)
         return kernel_specs
 
-    async def get_kernel_spec(self, kernel_name, **kwargs):
+    async def get_kernel_spec(self, kernel_name, **kwargs):  # type: ignore[override]
         """Get kernel spec for kernel_name.
 
         Parameters
@@ -361,7 +361,7 @@ class GatewaySessionManager(SessionManager):
 
     async def kernel_culled(self, kernel_id: str) -> bool:  # typing: ignore
         """Checks if the kernel is still considered alive and returns true if it's not found."""
-        km: Optional[GatewayKernelManager] = None
+        km: GatewayKernelManager | None = None
         try:
             # Since we keep the models up-to-date via client polling, use that state to determine
             # if this kernel no longer exists on the gateway server rather than perform a redundant
@@ -380,7 +380,7 @@ class GatewaySessionManager(SessionManager):
 class GatewayKernelManager(ServerKernelManager):
     """Manages a single kernel remotely via a Gateway Server."""
 
-    kernel_id: Optional[str] = None  # type:ignore[assignment]
+    kernel_id: str | None = None
     kernel = None
 
     @default("cache_ports")
@@ -575,7 +575,7 @@ class GatewayKernelManager(ServerKernelManager):
             )
             self.log.debug("Interrupt kernel response: %d %s", response.code, response.reason)
 
-    async def is_alive(self):
+    async def is_alive(self):  # type: ignore[override]
         """Is the kernel process still running?"""
         if self.has_kernel:
             # Go ahead and issue a request to get the kernel
@@ -596,7 +596,7 @@ KernelManagerABC.register(GatewayKernelManager)
 class ChannelQueue(Queue):  # type:ignore[type-arg]
     """A queue for a named channel."""
 
-    channel_name: Optional[str] = None
+    channel_name: str | None = None
     response_router_finished: bool
 
     def __init__(self, channel_name: str, channel_socket: websocket.WebSocket, log: Logger):
@@ -674,7 +674,7 @@ class ChannelQueue(Queue):  # type:ignore[type-arg]
                     msgs.append(msg["msg_type"])
             if self.channel_name == "iopub" and "shutdown_reply" in msgs:
                 return
-            if len(msgs):
+            if msgs:
                 self.log.warning(
                     f"Stopping channel '{self.channel_name}' with {len(msgs)} unprocessed non-status messages: {msgs}."
                 )
@@ -713,19 +713,19 @@ class GatewayKernelClient(AsyncKernelClient):
     # flag for whether execute requests should be allowed to call raw_input:
     allow_stdin = False
     _channels_stopped: bool
-    _channel_queues: Optional[dict[str, ChannelQueue]]
-    _control_channel: Optional[ChannelQueue]  # type:ignore[assignment]
-    _hb_channel: Optional[ChannelQueue]  # type:ignore[assignment]
-    _stdin_channel: Optional[ChannelQueue]  # type:ignore[assignment]
-    _iopub_channel: Optional[ChannelQueue]  # type:ignore[assignment]
-    _shell_channel: Optional[ChannelQueue]  # type:ignore[assignment]
+    _channel_queues: dict[str, ChannelQueue] | None
+    _control_channel: ChannelQueue | None
+    _hb_channel: ChannelQueue | None
+    _stdin_channel: ChannelQueue | None
+    _iopub_channel: ChannelQueue | None
+    _shell_channel: ChannelQueue | None
 
     def __init__(self, kernel_id, **kwargs):
         """Initialize a gateway kernel client."""
         super().__init__(**kwargs)
         self.kernel_id = kernel_id
-        self.channel_socket: Optional[websocket.WebSocket] = None
-        self.response_router: Optional[Thread] = None
+        self.channel_socket: websocket.WebSocket | None = None
+        self.response_router: Thread | None = None
         self._channels_stopped = False
         self._channel_queues = {}
 
@@ -733,7 +733,7 @@ class GatewayKernelClient(AsyncKernelClient):
     # Channel management methods
     # --------------------------------------------------------------------------
 
-    async def start_channels(self, shell=True, iopub=True, stdin=True, hb=True, control=True):
+    async def start_channels(self, shell=True, iopub=True, stdin=True, hb=True, control=True):  # type: ignore[override]
         """Starts the channels for this kernel.
 
         For this class, we establish a websocket connection to the destination

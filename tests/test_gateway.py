@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from queue import Empty
-from typing import Any, Union
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -16,7 +16,7 @@ import tornado
 from jupyter_core.utils import ensure_async
 from tornado.concurrent import Future
 from tornado.httpclient import HTTPRequest, HTTPResponse
-from tornado.httputil import HTTPHeaders, HTTPServerRequest
+from tornado.httputil import HTTPHeaders
 from tornado.queues import Queue
 from tornado.web import HTTPError
 from traitlets import Int, Unicode
@@ -27,7 +27,7 @@ from jupyter_server.gateway.gateway_client import GatewayTokenRenewerBase, NoOpT
 from jupyter_server.gateway.managers import ChannelQueue, GatewayClient, GatewayKernelManager
 from jupyter_server.services.kernels.websocket import KernelWebsocketHandler
 
-from .utils import expected_http_error
+from .utils import expected_http_error, http_request
 
 pytest_plugins = ["jupyter_events.pytest_plugin"]
 
@@ -222,7 +222,7 @@ class CustomTestTokenRenewer(GatewayTokenRenewerBase):  # type:ignore[misc]
     config_var_2: str = Unicode(config=True)  # type:ignore[assignment]
 
     def get_token(
-        self, auth_header_key: str, auth_scheme: Union[str, None], auth_token: str, **kwargs: Any
+        self, auth_header_key: str, auth_scheme: str | None, auth_token: str, **kwargs: Any
     ) -> str:
         return f"{self.config_var_2}{self.config_var_1}"
 
@@ -720,7 +720,7 @@ async def test_websocket_connection_closed(init_gateway, jp_serverapp, jp_fetch,
     km: GatewayKernelManager = jp_serverapp.kernel_manager.get_kernel(kernel_id)
 
     # Create the KernelWebsocketHandler...
-    request = HTTPServerRequest("foo", "GET")
+    request = http_request("foo", "GET")
     request.connection = MagicMock()
     handler = KernelWebsocketHandler(jp_serverapp.web_app, request)
 
@@ -754,7 +754,7 @@ async def test_websocket_connection_with_session_id(init_gateway, jp_serverapp, 
     km: GatewayKernelManager = jp_serverapp.kernel_manager.get_kernel(kernel_id)
 
     # Create the KernelWebsocketHandler...
-    request = HTTPServerRequest("foo", "GET")
+    request = http_request("foo", "GET")
     request.connection = MagicMock()
     handler = KernelWebsocketHandler(jp_serverapp.web_app, request)
     # Create the GatewayWebSocketConnection and attach it to the handler...
@@ -766,9 +766,9 @@ async def test_websocket_connection_with_session_id(init_gateway, jp_serverapp, 
         expected_ws_url = (
             f"{mock_gateway_ws_url}/api/kernels/{kernel_id}/channels?session_id={conn.session_id}"
         )
-        assert (
-            expected_ws_url in caplog.text
-        ), "WebSocket URL does not contain the expected session_id."
+        assert expected_ws_url in caplog.text, (
+            "WebSocket URL does not contain the expected session_id."
+        )
 
         # Processing websocket messages happens in separate coroutines and any
         # errors in that process will show up in logs, but not bubble up to the
@@ -780,6 +780,26 @@ async def test_websocket_connection_with_session_id(init_gateway, jp_serverapp, 
         for _, level, message in caplog.record_tuples:
             if level >= logging.ERROR:
                 pytest.fail(f"Logs contain an error: {message}")
+
+
+def test_gateway_httperror_percent_not_doubled():
+    """Verify that % characters in gateway URLs are not doubled in error messages.
+
+    Tornado's HTTPError escapes '%' in log_message when called without trailing
+    args (replacing '%' with '%%'). By using '%s' placeholders with separate
+    args, gateway error messages preserve URLs that contain percent-encoded
+    characters such as 'http://host/?q=a%3Db'. Regression test for #1503.
+    """
+    url = "http://gateway-host/api?redirect=http%3A%2F%2Fexample.com"
+
+    # Without args: Tornado doubles '%' in log_message.
+    error_no_args = HTTPError(503, f"Gateway url '{url}' is unreachable.")
+    assert "%%" in error_no_args.log_message  # Tornado's escaping in effect
+
+    # With '%s' placeholder + args: log_message is kept as-is, URL goes to args.
+    error_with_args = HTTPError(503, "Gateway url '%s' is unreachable.", url)
+    assert "%%" not in error_with_args.log_message
+    assert url in error_with_args.args
 
 
 #

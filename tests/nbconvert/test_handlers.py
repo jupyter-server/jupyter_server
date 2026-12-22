@@ -3,6 +3,8 @@ from base64 import encodebytes
 from shutil import which
 
 import pytest
+
+pytest.importorskip("nbconvert")
 from nbformat import writes
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook, new_output
 from tornado.httpclient import HTTPClientError
@@ -33,6 +35,15 @@ def notebook(jp_root_dir):
             output_type="execute_result",
             data={"image/png": png_green_pixel},
             execution_count=1,
+        )
+    )
+    cc1.outputs.append(
+        new_output(
+            output_type="display_data",
+            data={
+                "text/html": '<script>alert("xss")</script>',
+                "text/plain": "Fallback xss test for Non-html backend",
+            },
         )
     )
     nb.cells.append(cc1)
@@ -101,7 +112,7 @@ async def test_from_file_download(jp_fetch, notebook):
     assert "testnb.py" in content_disposition
 
 
-async def test_from_file_zip(jp_fetch, notebook):
+async def test_from_file_zip_to_latex(jp_fetch, notebook):
     r = await jp_fetch(
         "nbconvert",
         "latex",
@@ -133,6 +144,44 @@ async def test_from_post(jp_fetch, notebook):
     assert "print(2*6)" in r.body.decode()
 
 
+async def test_from_file_sanitize_html(jp_fetch, notebook):
+    # flag explicitly set to true
+    r = await jp_fetch(
+        "nbconvert",
+        "html",
+        "foo",
+        "testnb.ipynb",
+        method="GET",
+        params={"sanitize_html": "true"},
+    )
+    assert r.code == 200
+    assert "<script>" not in r.body.decode()
+    assert "&lt;script&gt;" in r.body.decode()
+
+    # flag explicitly set to false
+    r = await jp_fetch(
+        "nbconvert",
+        "html",
+        "foo",
+        "testnb.ipynb",
+        method="GET",
+        params={"sanitize_html": "false"},
+    )
+    assert r.code == 200
+    assert "<script>" in r.body.decode()
+
+    # flag not set
+    r = await jp_fetch(
+        "nbconvert",
+        "html",
+        "foo",
+        "testnb.ipynb",
+        method="GET",
+    )
+    assert r.code == 200
+    assert "<script>" in r.body.decode()
+
+
 async def test_from_post_zip(jp_fetch, notebook):
     r = await jp_fetch(
         "api/contents/foo/testnb.ipynb",
@@ -143,3 +192,38 @@ async def test_from_post_zip(jp_fetch, notebook):
     r = await jp_fetch("nbconvert", "latex", method="POST", body=json.dumps(nbmodel))
     assert "application/zip" in r.headers["Content-Type"]
     assert ".zip" in r.headers["Content-Disposition"]
+
+
+@pytest.mark.parametrize(
+    "jp_server_config,expected",
+    [
+        ({"ServerApp": {"nbconvert_csp_sandbox": True}}, "sandbox allow-scripts"),
+        ({"ServerApp": {"nbconvert_csp_sandbox": False}}, None),
+    ],
+)
+async def test_csp_file_handler(jp_fetch, jp_server_config, notebook, expected):
+    r = await jp_fetch("nbconvert", "html", "foo", "testnb.ipynb", method="GET")
+    csp = r.headers["Content-Security-Policy"]
+    if expected:
+        assert expected in csp
+    else:
+        assert "sandbox" not in csp
+
+
+@pytest.mark.parametrize(
+    "jp_server_config,expected",
+    [
+        ({"ServerApp": {"nbconvert_csp_sandbox": True}}, "sandbox allow-scripts"),
+        ({"ServerApp": {"nbconvert_csp_sandbox": False}}, None),
+    ],
+)
+async def test_csp_post_handler(jp_fetch, jp_server_config, notebook, expected):
+    r = await jp_fetch("api/contents/foo/testnb.ipynb", method="GET")
+    nbmodel = json.loads(r.body.decode())
+
+    r = await jp_fetch("nbconvert", "html", method="POST", body=json.dumps(nbmodel))
+    csp = r.headers["Content-Security-Policy"]
+    if expected:
+        assert expected in csp
+    else:
+        assert "sandbox" not in csp

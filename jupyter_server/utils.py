@@ -7,10 +7,10 @@ from __future__ import annotations
 import errno
 import importlib.util
 import os
+import re
 import socket
 import sys
 import warnings
-from _frozen_importlib_external import _NamespacePath
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NewType
@@ -28,7 +28,7 @@ from urllib.parse import (
 from urllib.request import pathname2url as _pathname2url
 
 from jupyter_core.utils import ensure_async as _ensure_async
-from packaging.version import Version
+from packaging.version import InvalidVersion, Version
 from tornado.httpclient import AsyncHTTPClient, HTTPClient, HTTPRequest, HTTPResponse
 from tornado.netutil import Resolver
 
@@ -41,6 +41,28 @@ ApiPath = NewType("ApiPath", str)
 urljoin = _urljoin
 pathname2url = _pathname2url
 ensure_async = _ensure_async
+
+
+def origin_matches_pat(allow_origin_pat: str, origin: str) -> bool:
+    """Check whether origin matches ``allow_origin_pat`` using full-string matching.
+
+    Uses ``re.fullmatch`` so the pattern must cover the entire origin string,
+    preventing prefix-bypass attacks (GHSA-24qx-w28j-9m6p/CVE-2026-40110).
+    Emits a warning in case a user relied on prefix-style patterns.
+    """
+    if not allow_origin_pat:
+        return False
+    if re.fullmatch(allow_origin_pat, origin):
+        return True
+    if re.match(allow_origin_pat, origin):
+        warnings.warn(
+            f"allow_origin_pat {allow_origin_pat!r} only matched the request origin as a prefix. "
+            "This has been replaced with a full string match. "
+            "Update your pattern if you need to prefix-match the origin (e.g. append '.*')",
+            UserWarning,
+            stacklevel=3,
+        )
+    return False
 
 
 def url_path_join(*pieces: str) -> str:
@@ -146,8 +168,7 @@ def to_api_path(os_path: str, root: str = "") -> ApiPath:
     If given, root will be removed from the path.
     root must be a filesystem path already.
     """
-    if os_path.startswith(root):
-        os_path = os_path[len(root) :]
+    os_path = os_path.removeprefix(root)
     parts = os_path.strip(os.path.sep).split(os.path.sep)
     parts = [p for p in parts if p != ""]  # remove duplicate splits
     path = "/".join(parts)
@@ -157,13 +178,15 @@ def to_api_path(os_path: str, root: str = "") -> ApiPath:
 def check_version(v: str, check: str) -> bool:
     """check version string v >= check
 
-    If dev/prerelease tags result in TypeError for string-number comparison,
+    If a version cannot be parsed (dev/prerelease tags, or a non-string),
     it is assumed that the dependency is satisfied.
     Users on dev branches are responsible for keeping their own packages up to date.
     """
     try:
         return bool(Version(v) >= Version(check))
-    except TypeError:
+    except (TypeError, InvalidVersion):
+        # packaging >= 26.3 raises InvalidVersion where it used to raise
+        # TypeError for non-string inputs.
         return True
 
 
@@ -339,7 +362,7 @@ def is_namespace_package(namespace: str) -> bool | None:
     if not spec:
         # e.g. module not installed
         return None
-    return isinstance(spec.submodule_search_locations, _NamespacePath)
+    return bool(spec.origin is None and spec.submodule_search_locations)
 
 
 def filefind(filename: str, path_dirs: Sequence[str]) -> str:
