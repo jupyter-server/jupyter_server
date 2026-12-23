@@ -1,9 +1,11 @@
+import errno
 import math
 import os
 import shutil
 import sys
 import time
 from itertools import combinations
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -865,6 +867,55 @@ async def test_rename_nonexistent(jp_contents_manager):
     with pytest.raises(HTTPError) as e:
         await ensure_async(cm.rename("nonexistent_dir", "new_dir"))
     assert expected_http_error(e, 404)
+
+
+@pytest.mark.parametrize(
+    "err,status", [(errno.EBUSY, 500), (errno.EACCES, 403), (errno.EPERM, 403)]
+)
+async def test_rename_refused(jp_contents_manager, monkeypatch, err, status):
+    """If the source cannot be moved, its contents must stay where they are."""
+    cm = jp_contents_manager
+    _make_dir(cm, "old/sub")
+    file = Path(cm._get_os_path("old/sub/file.txt"))
+    file.write_text("data")
+
+    def rename(src, dst):
+        raise OSError(err, os.strerror(err), src)
+
+    monkeypatch.setattr(os, "rename", rename)
+    with pytest.raises(HTTPError) as e:
+        await ensure_async(cm.rename_file("old", "new"))
+    assert expected_http_error(e, status)
+    assert file.read_text() == "data"
+    assert not os.path.exists(cm._get_os_path("new"))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Only Windows locks open files")
+async def test_rename_directory_with_open_file(jp_contents_manager):
+    cm = jp_contents_manager
+    _make_dir(cm, "old")
+    file = Path(cm._get_os_path("old/file.txt"))
+    with file.open("w"), pytest.raises(HTTPError) as e:
+        await ensure_async(cm.rename_file("old", "new"))
+    assert expected_http_error(e, 403)
+    assert file.exists()
+    assert not os.path.exists(cm._get_os_path("new"))
+
+
+@pytest.mark.parametrize("err", [errno.EXDEV, errno.ENOTSUP])
+async def test_rename_copies_when_needed(jp_contents_manager, monkeypatch, err):
+    """Moves that the filesystem cannot do as a rename fall back to copying."""
+    cm = jp_contents_manager
+    _make_dir(cm, "old/sub")
+    Path(cm._get_os_path("old/sub/file.txt")).write_text("data")
+
+    def rename(src, dst):
+        raise OSError(err, os.strerror(err), src)
+
+    monkeypatch.setattr(os, "rename", rename)
+    await ensure_async(cm.rename_file("old", "new"))
+    assert Path(cm._get_os_path("new/sub/file.txt")).read_text() == "data"
+    assert not os.path.exists(cm._get_os_path("old"))
 
 
 async def test_delete_root(jp_contents_manager):

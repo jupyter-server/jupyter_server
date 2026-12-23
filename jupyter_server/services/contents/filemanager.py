@@ -69,6 +69,22 @@ def _get_created_timestamp(info: os.stat_result) -> float:
     return info.st_ctime
 
 
+def _move(src: str, dst: str) -> None:
+    """Move a file or directory, copying it only if that can succeed.
+
+    When a rename fails for any reason, shutil.move copies src to dst and then
+    deletes src. If src is busy or may not be moved, that deletion fails too,
+    leaving the contents at dst, and src intact, partial or empty.
+    """
+    try:
+        os.rename(src, dst)
+    except OSError as e:
+        if e.errno in {errno.EBUSY, errno.EACCES, errno.EPERM}:
+            raise
+        # e.g. dst is on another device, or the filesystem can't rename directories
+        shutil.move(src, dst)
+
+
 class FileContentsManager(FileManagerMixin, ContentsManager):
     """A file contents manager."""
 
@@ -651,7 +667,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
         # Move the file
         try:
             with self.perm_to_403():
-                shutil.move(old_os_path, new_os_path)
+                _move(old_os_path, new_os_path)
         except web.HTTPError:
             raise
         except FileNotFoundError:
@@ -1122,7 +1138,7 @@ class AsyncFileContentsManager(  # type: ignore[misc]
         # Move the file
         try:
             with self.perm_to_403():
-                await run_sync(shutil.move, old_os_path, new_os_path)
+                await run_sync(_move, old_os_path, new_os_path)
         except web.HTTPError:
             raise
         except FileNotFoundError:
