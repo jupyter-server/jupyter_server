@@ -388,7 +388,9 @@ class JupyterHandler(AuthenticatedHandler):
         """Add CORS headers, if defined"""
         super().set_default_headers()
 
-    def cors_allow_origin(self, *, token_flow: bool = False, for_preflight: bool = False) -> str | None:
+    def cors_allow_origin(
+        self, *, token_flow: bool = False, for_preflight: bool = False
+    ) -> str | None:
         """The single origin decision shared by every CORS surface.
 
         Returns the value for the Access-Control-Allow-Origin header, or

@@ -123,7 +123,9 @@ def test_truncated_pattern_warns_and_blocks(jp_serverapp):
 from jupyter_server.base.handlers import APIHandler
 
 
-def _make_api_handler(jp_serverapp, origin=None, request_headers=None, allow_origin="", allow_origin_pat=None):
+def _make_api_handler(
+    jp_serverapp, origin=None, request_headers=None, allow_origin="", allow_origin_pat=None
+):
     headers = {"Host": "localhost:8888"}
     if origin:
         headers["Origin"] = origin
@@ -141,7 +143,9 @@ def _make_api_handler(jp_serverapp, origin=None, request_headers=None, allow_ori
 
 def test_preflight_pattern_reflects_trusted_origin(jp_serverapp):
     handler = _make_api_handler(
-        jp_serverapp, origin=TRUSTED_ORIGIN, request_headers="authorization",
+        jp_serverapp,
+        origin=TRUSTED_ORIGIN,
+        request_headers="authorization",
         allow_origin_pat=TRUSTED_PAT,
     )
     handler.options()
@@ -152,7 +156,9 @@ def test_preflight_pattern_reflects_trusted_origin(jp_serverapp):
 def test_preflight_pattern_does_not_reflect_bypass_origin(jp_serverapp, origin):
     with pytest.warns(UserWarning, match="allow_origin_pat.*"):
         handler = _make_api_handler(
-            jp_serverapp, origin=origin, request_headers="authorization",
+            jp_serverapp,
+            origin=origin,
+            request_headers="authorization",
             allow_origin_pat=TRUSTED_PAT,
         )
         handler.options()
@@ -161,7 +167,9 @@ def test_preflight_pattern_does_not_reflect_bypass_origin(jp_serverapp, origin):
 
 def test_preflight_fixed_origin_not_overwritten_by_request_origin(jp_serverapp):
     handler = _make_api_handler(
-        jp_serverapp, origin="https://evil.example.com", request_headers="authorization",
+        jp_serverapp,
+        origin="https://evil.example.com",
+        request_headers="authorization",
         allow_origin=TRUSTED_ORIGIN,
     )
     handler.options()
@@ -172,7 +180,9 @@ def test_preflight_default_config_reflects_origin_for_authorization(jp_serverapp
     """The token exception: with allow_origin not specified, a preflight
     asking for the authorization header gets its Origin reflected."""
     handler = _make_api_handler(
-        jp_serverapp, origin="https://any-site.example.com", request_headers="authorization",
+        jp_serverapp,
+        origin="https://any-site.example.com",
+        request_headers="authorization",
     )
     handler.options()
     assert handler._headers.get("Access-Control-Allow-Origin") == "https://any-site.example.com"
@@ -180,7 +190,9 @@ def test_preflight_default_config_reflects_origin_for_authorization(jp_serverapp
 
 def test_preflight_default_config_no_authorization_no_reflection(jp_serverapp):
     handler = _make_api_handler(
-        jp_serverapp, origin="https://any-site.example.com", request_headers="content-type",
+        jp_serverapp,
+        origin="https://any-site.example.com",
+        request_headers="content-type",
     )
     handler.options()
     assert "Access-Control-Allow-Origin" not in handler._headers
