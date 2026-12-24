@@ -2,13 +2,7 @@
 
 {% block stylesheet %}
 {{super()}}
-<style type="text/css">
-    /* disable initial hide */
-    div#header,
-    div#site {
-        display: block;
-    }
-</style>
+<link rel="stylesheet" href="{{static_url("style/error-page.css") }}" />
 {% endblock %}
 {% block site %}
 
