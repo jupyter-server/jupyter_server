@@ -939,6 +939,27 @@ async def test_copy_dir(jp_contents_manager):
     assert copy["path"] == f"{nonExistantDir}/{sourceDir}"
 
 
+async def test_copy_dir_without_to_path(jp_contents_manager):
+    cm = jp_contents_manager
+    parent = "parent"
+    sourceDir = "Morningstar Notebooks"
+    _make_dir(cm, f"{parent}/{sourceDir}")
+
+    copy = await ensure_async(cm.copy(from_path=f"{parent}/{sourceDir}"))
+
+    assert copy["path"] == f"{parent}/{sourceDir}-Copy1"
+    assert copy["type"] == "directory"
+    assert await ensure_async(cm.dir_exists(copy["path"]))
+    assert not await ensure_async(cm.dir_exists("None"))
+
+    # copy a top level folder with no to_path, its parent is the root directory
+    _make_dir(cm, sourceDir)
+    copy = await ensure_async(cm.copy(from_path=sourceDir))
+    assert copy["path"] == f"{sourceDir}-Copy1"
+    assert await ensure_async(cm.dir_exists(copy["path"]))
+    assert not await ensure_async(cm.dir_exists("None"))
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Copying big dirs on Window")
 async def test_copy_big_dir(jp_contents_manager):
     # this tests how the Content API limits preventing copying folders that are more than

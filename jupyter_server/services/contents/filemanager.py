@@ -679,7 +679,6 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
         For easier manual searching in case of notebooks, the Copy# part will be placed before the last dot.
         from_path must be a full path to a file or directory.
         """
-        to_path_original = str(to_path)
         path = from_path.strip("/")
         if to_path is not None:
             to_path = to_path.strip("/")
@@ -689,6 +688,8 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
         else:
             from_dir = ""
             from_name = path
+
+        to_path_original = from_dir if to_path is None else str(to_path)
 
         model = self.get(path)
         # limit the size of folders being copied to prevent a timeout error
@@ -1164,7 +1165,6 @@ class AsyncFileContentsManager(  # type: ignore[misc]
         For easier manual searching in case of notebooks, the Copy# part will be placed before the last dot.
         from_path must be a full path to a file or directory.
         """
-        to_path_original = str(to_path)
         path = from_path.strip("/")
         if to_path is not None:
             to_path = to_path.strip("/")
@@ -1174,6 +1174,8 @@ class AsyncFileContentsManager(  # type: ignore[misc]
         else:
             from_dir = ""
             from_name = path
+
+        to_path_original = from_dir if to_path is None else str(to_path)
 
         model = await self.get(path)
         # limit the size of folders being copied to prevent a timeout error
