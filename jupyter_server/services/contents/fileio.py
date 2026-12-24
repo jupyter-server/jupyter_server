@@ -143,7 +143,8 @@ def atomic_writing(path, text=True, encoding="utf-8", log=None, **kwargs):
 
     tmp_path = path_to_intermediate(path)
 
-    if os.path.isfile(path):
+    has_backup = os.path.isfile(path)
+    if has_backup:
         copy2_safe(path, tmp_path, log=log)
 
     if text:
@@ -154,20 +155,18 @@ def atomic_writing(path, text=True, encoding="utf-8", log=None, **kwargs):
         fileobj = open(path, "wb", **kwargs)  # noqa: SIM115
 
     try:
-        yield fileobj
+        # Buffered writes can fail during flush, sync or close.
+        with fileobj:
+            yield fileobj
+            fileobj.flush()
+            os.fsync(fileobj.fileno())
     except BaseException:
-        # Failed! Move the backup file back to the real path to avoid corruption
-        fileobj.close()
-        replace_file(tmp_path, path)
+        if has_backup:
+            replace_file(tmp_path, path)
         raise
 
-    # Flush to disk
-    fileobj.flush()
-    os.fsync(fileobj.fileno())
-    fileobj.close()
-
     # Written successfully, now remove the backup copy
-    if os.path.isfile(tmp_path):
+    if has_backup and os.path.isfile(tmp_path):
         os.remove(tmp_path)
 
 
