@@ -186,4 +186,6 @@ async def test_error_render(jp_fetch, jp_serverapp, jp_base_url, error_url):
     static_prefix = f"{jp_base_url}static/"
     assert stylesheets
     assert all(stylesheet.startswith(static_prefix) for stylesheet in stylesheets)
+    # the script must come from the server's static files, not from the extension's
+    assert f'src="{static_prefix}js/remove-token-from-url.js?v=' in html
     assert str(r.code) in body
