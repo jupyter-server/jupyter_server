@@ -416,9 +416,7 @@ class JupyterHandler(AuthenticatedHandler):
         configured = self.settings.get("headers", {}).get("Access-Control-Allow-Origin")
         if configured is not None:
             return configured
-        # A preflight carries no credentials, so its token exception is
-        # the caller-computed token_flow alone; the token_authenticated
-        # check belongs to the real-request surface (set_cors_headers).
+        # A preflight carries no credentials; only token_flow applies here.
         token_ok = token_flow if for_preflight else self.token_authenticated
         if token_ok:
             # allow token-authenticated requests cross-origin by default.
