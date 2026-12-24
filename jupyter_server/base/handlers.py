@@ -391,20 +391,10 @@ class JupyterHandler(AuthenticatedHandler):
     def cors_allow_origin(
         self, *, token_flow: bool = False, for_preflight: bool = False
     ) -> str | None:
-        """The single origin decision shared by every CORS surface.
+        """The origin decision shared by set_cors_headers() and options().
 
-        Returns the value for the Access-Control-Allow-Origin header, or
-        None when this request earns no cross-origin allowance.
-
-        A configured fixed origin always wins. A configured pattern
-        reflects the request Origin only on a full match. Only when
-        neither is configured -- allow-origin has not been specified --
-        does the token exception apply: a token-authenticated request
-        (or, for a preflight, a request asking to send the authorization
-        header, flagged by the caller with token_flow=True) gets its
-        Origin reflected. A configured Access-Control-Allow-Origin
-        header in settings is returned as configured, never replaced
-        by the request's Origin.
+        A configured origin or pattern wins; the token exception
+        applies only when neither is configured.
         """
         if self.allow_origin:
             return self.allow_origin

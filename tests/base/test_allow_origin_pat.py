@@ -118,8 +118,6 @@ def test_truncated_pattern_warns_and_blocks(jp_serverapp):
     assert not result
 
 
-# --- Preflight surface (sixth origin surface): APIHandler.options ---
-
 from jupyter_server.base.handlers import APIHandler
 
 
