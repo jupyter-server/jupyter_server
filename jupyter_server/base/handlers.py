@@ -388,24 +388,51 @@ class JupyterHandler(AuthenticatedHandler):
         """Add CORS headers, if defined"""
         super().set_default_headers()
 
+    def cors_allow_origin(self, *, token_flow: bool = False, for_preflight: bool = False) -> str | None:
+        """The single origin decision shared by every CORS surface.
+
+        Returns the value for the Access-Control-Allow-Origin header, or
+        None when this request earns no cross-origin allowance.
+
+        A configured fixed origin always wins. A configured pattern
+        reflects the request Origin only on a full match. Only when
+        neither is configured -- allow-origin has not been specified --
+        does the token exception apply: a token-authenticated request
+        (or, for a preflight, a request asking to send the authorization
+        header, flagged by the caller with token_flow=True) gets its
+        Origin reflected. A configured Access-Control-Allow-Origin
+        header in settings is returned as configured, never replaced
+        by the request's Origin.
+        """
+        if self.allow_origin:
+            return self.allow_origin
+        if self.allow_origin_pat:
+            origin = self.get_origin()
+            if origin and origin_matches_pat(self.allow_origin_pat, origin):
+                return origin
+            return None
+        configured = self.settings.get("headers", {}).get("Access-Control-Allow-Origin")
+        if configured is not None:
+            return configured
+        # A preflight carries no credentials, so its token exception is
+        # the caller-computed token_flow alone; the token_authenticated
+        # check belongs to the real-request surface (set_cors_headers).
+        token_ok = token_flow if for_preflight else self.token_authenticated
+        if token_ok:
+            # allow token-authenticated requests cross-origin by default.
+            # only apply this exception if allow-origin has not been specified.
+            return self.request.headers.get("Origin", "") or None
+        return None
+
     def set_cors_headers(self) -> None:
         """Add CORS headers, if defined
 
         Now that current_user is async (jupyter-server 2.0),
         must be called at the end of prepare(), instead of in set_default_headers.
         """
-        if self.allow_origin:
-            self.set_header("Access-Control-Allow-Origin", self.allow_origin)
-        elif self.allow_origin_pat:
-            origin = self.get_origin()
-            if origin and origin_matches_pat(self.allow_origin_pat, origin):
-                self.set_header("Access-Control-Allow-Origin", origin)
-        elif self.token_authenticated and "Access-Control-Allow-Origin" not in self.settings.get(
-            "headers", {}
-        ):
-            # allow token-authenticated requests cross-origin by default.
-            # only apply this exception if allow-origin has not been specified.
-            self.set_header("Access-Control-Allow-Origin", self.request.headers.get("Origin", ""))
+        allow_origin = self.cors_allow_origin()
+        if allow_origin is not None:
+            self.set_header("Access-Control-Allow-Origin", allow_origin)
 
         if self.allow_credentials:
             self.set_header("Access-Control-Allow-Credentials", "true")
@@ -843,21 +870,16 @@ class APIHandler(JupyterHandler):
         requested_headers = self.request.headers.get("Access-Control-Request-Headers", "").split(
             ","
         )
-        if (
+        # FIXME: it would be even better to check specifically for token-auth,
+        # but there is currently no API for this.
+        token_flow = bool(
             requested_headers
             and any(h.strip().lower() == "authorization" for h in requested_headers)
-            and (
-                # FIXME: it would be even better to check specifically for token-auth,
-                # but there is currently no API for this.
-                self.login_available
-            )
-            and (
-                self.allow_origin
-                or self.allow_origin_pat
-                or "Access-Control-Allow-Origin" in self.settings.get("headers", {})
-            )
-        ):
-            self.set_header("Access-Control-Allow-Origin", self.request.headers.get("Origin", ""))
+            and self.login_available
+        )
+        allow_origin = self.cors_allow_origin(token_flow=token_flow, for_preflight=True)
+        if allow_origin is not None:
+            self.set_header("Access-Control-Allow-Origin", allow_origin)
 
 
 class Template404(JupyterHandler):
