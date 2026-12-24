@@ -70,6 +70,42 @@ def test_atomic_writing(tmp_path):
             assert f.read() == "written from symlink"
 
 
+@pytest.mark.parametrize("operation", ["flush", "fsync", "close"])
+def test_atomic_writing_restores_on_finalization_error(tmp_path, monkeypatch, operation):
+    path = tmp_path / "example.ipynb"
+    path.write_text("original")
+
+    def fail(*args):
+        raise OSError("save failed")
+
+    with pytest.raises(OSError, match="save failed"), atomic_writing(path) as f:
+        if operation == "fsync":
+            monkeypatch.setattr(os, "fsync", fail)
+        elif operation == "close":
+            close = f.close
+
+            def fail_close():
+                close()
+                fail()
+
+            monkeypatch.setattr(f, "close", fail_close)
+        else:
+            monkeypatch.setattr(f, "flush", fail)
+        f.write("replacement")
+
+    assert f.closed
+    assert path.read_text() == "original"
+    assert not os.path.exists(path_to_intermediate(path))
+
+
+def test_atomic_writing_new_file_preserves_error(tmp_path):
+    path = tmp_path / "new.ipynb"
+    with pytest.raises(ValueError, match="save failed"), atomic_writing(path) as f:
+        f.write("incomplete")
+        raise ValueError("save failed")
+    assert f.closed
+
+
 @pytest.fixture
 def handle_umask():
     global umask
