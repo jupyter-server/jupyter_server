@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a problem with Jupyter Server.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security issues:** do not open a public issue. Report security
+        vulnerabilities privately with a
+        [GitHub Security Advisory](https://github.com/jupyter-server/jupyter_server/security/advisories/new)
+        or see the [security policy](https://jupyter.org/security).
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What went wrong? Include the full error message or traceback if you have one.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: List the steps that show the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Versions of Jupyter Server, Python, and your operating system.
+      placeholder: |
+        Jupyter Server: 2.x.y
+        Python: 3.x.y
+        OS: Linux / macOS / Windows
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Paste relevant logs from the server output here.
+      render: shell

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://jupyter-server.readthedocs.io/en/latest/operators/security.html#reporting-security-issues
+    about: Do not open a public issue for security problems. Report them privately.
+  - name: Jupyter security policy
+    url: https://jupyter.org/security
+    about: How to report vulnerabilities and how the Jupyter security team handles them.

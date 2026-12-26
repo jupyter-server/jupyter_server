@@ -190,3 +190,27 @@ Windows users can find ``make.bat`` in the ``docs`` folder.
 You should also have a look at the `Project Jupyter Documentation Guide`__.
 
 __ https://jupyter.readthedocs.io/en/latest/contributing/content-contributor.html
+
+Security issues
+===============
+
+Please do not report security vulnerabilities in public issues or pull requests.
+See the :ref:`security reporting instructions <reporting-security-issues>` for
+how to report them privately.
+
+Maintainers handle security issues like this:
+
+1. If a security issue is opened in public, close it and ask the reporter to
+   report it privately with a GitHub Security Advisory or by email to
+   ``security@jupyter.org``. Do not repeat the details of the vulnerability in
+   the public issue.
+2. For reports from the security mailing list or from private advisories, fix
+   the issue in a private advisory branch, or in a direct commit when a private
+   fix is not possible.
+3. Make a new release with the fix.
+4. Backport the fix to the maintained release branches if applicable.
+5. Report the release back to the security mailing list.
+6. Wait 24 hours before announcing the release publicly.
+
+The `Jupyter security policy <https://jupyter.org/security>`_ describes the
+wider process for all Jupyter subprojects.
