@@ -306,7 +306,8 @@ class MappingKernelManager(MultiKernelManager):
             if not isinstance(ready, asyncio.Future):
                 ready = asyncio.wrap_future(ready)
             try:
-                await ready
+                # Shutdown cancels this task; without the shield that would cancel km.ready for every other awaiter.
+                await asyncio.shield(ready)
             except Exception:
                 self.log.exception("Error waiting for kernel manager ready")
                 return
@@ -468,7 +469,7 @@ class MappingKernelManager(MultiKernelManager):
             self, kernel_id, now=now, restart=restart
         )
 
-    shutdown_kernel = _async_shutdown_kernel
+    shutdown_kernel = _async_shutdown_kernel  # type: ignore[assignment]
 
     async def _async_restart_kernel(self, kernel_id, now=False):
         """Restart a kernel by kernel_id"""
@@ -518,7 +519,7 @@ class MappingKernelManager(MultiKernelManager):
             self.start_watching_activity(kernel_id)
         return future
 
-    restart_kernel = _async_restart_kernel
+    restart_kernel = _async_restart_kernel  # type: ignore[assignment]
 
     def notify_connect(self, kernel_id):
         """Notice a new connection to a kernel"""

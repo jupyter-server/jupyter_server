@@ -3,6 +3,8 @@ from base64 import encodebytes
 from shutil import which
 
 import pytest
+
+pytest.importorskip("nbconvert")
 from nbformat import writes
 from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook, new_output
 from tornado.httpclient import HTTPClientError

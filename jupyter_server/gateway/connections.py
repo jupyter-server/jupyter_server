@@ -58,7 +58,7 @@ class GatewayWebSocketConnection(BaseKernelWebsocketConnection):
         self.ws_future.add_done_callback(self._connection_done)
 
         loop = IOLoop.current()
-        loop.add_future(self.ws_future, lambda future: self._read_messages())
+        loop.add_future(self.ws_future, lambda future: self._read_messages())  # type: ignore[arg-type]
 
     def _connection_done(self, fut):
         """Handle a finished connection."""

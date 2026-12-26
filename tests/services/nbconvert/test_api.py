@@ -1,3 +1,7 @@
+import pytest
+
+pytest.importorskip("nbconvert")
+
 import json
 
 

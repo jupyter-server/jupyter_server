@@ -65,7 +65,7 @@ class GatewayMappingKernelManager(AsyncMappingKernelManager):
         except KeyError:
             pass
 
-    async def start_kernel(self, *, kernel_id=None, path=None, **kwargs):
+    async def start_kernel(self, *, kernel_id=None, path=None, **kwargs):  # type: ignore[override]
         """Start a kernel for a session and return its kernel_id.
 
         Parameters
@@ -160,7 +160,7 @@ class GatewayMappingKernelManager(AsyncMappingKernelManager):
                     culled_ids.append(kid)  # TODO: Figure out what do with these.
         return list(kernel_models.values())
 
-    async def shutdown_kernel(self, kernel_id, now=False, restart=False):
+    async def shutdown_kernel(self, kernel_id, now=False, restart=False):  # type: ignore[override]
         """Shutdown a kernel by its kernel uuid.
 
         Parameters
@@ -176,7 +176,7 @@ class GatewayMappingKernelManager(AsyncMappingKernelManager):
         await ensure_async(km.shutdown_kernel(now=now, restart=restart))
         self.remove_kernel(kernel_id)
 
-    async def restart_kernel(self, kernel_id, now=False, **kwargs):
+    async def restart_kernel(self, kernel_id, now=False, **kwargs):  # type: ignore[override]
         """Restart a kernel by its kernel uuid.
 
         Parameters
@@ -187,7 +187,7 @@ class GatewayMappingKernelManager(AsyncMappingKernelManager):
         km = self.get_kernel(kernel_id)
         await ensure_async(km.restart_kernel(now=now, **kwargs))
 
-    async def interrupt_kernel(self, kernel_id, **kwargs):
+    async def interrupt_kernel(self, kernel_id, **kwargs):  # type: ignore[override]
         """Interrupt a kernel by its kernel uuid.
 
         Parameters
@@ -198,7 +198,7 @@ class GatewayMappingKernelManager(AsyncMappingKernelManager):
         km = self.get_kernel(kernel_id)
         await ensure_async(km.interrupt_kernel())
 
-    async def shutdown_all(self, now=False):
+    async def shutdown_all(self, now=False):  # type: ignore[override]
         """Shutdown all kernels."""
         kids = list(self._kernels)
         for kernel_id in kids:
@@ -272,7 +272,7 @@ class GatewayKernelSpecManager(KernelSpecManager):
 
         return self.base_endpoint
 
-    async def get_all_specs(self):
+    async def get_all_specs(self):  # type: ignore[override]
         """Get all of the kernel specs for the gateway."""
         fetched_kspecs = await self.list_kernel_specs()
 
@@ -303,7 +303,7 @@ class GatewayKernelSpecManager(KernelSpecManager):
         kernel_specs = self._replace_path_kernelspec_resources(kernel_specs)
         return kernel_specs
 
-    async def get_kernel_spec(self, kernel_name, **kwargs):
+    async def get_kernel_spec(self, kernel_name, **kwargs):  # type: ignore[override]
         """Get kernel spec for kernel_name.
 
         Parameters
@@ -575,7 +575,7 @@ class GatewayKernelManager(ServerKernelManager):
             )
             self.log.debug("Interrupt kernel response: %d %s", response.code, response.reason)
 
-    async def is_alive(self):
+    async def is_alive(self):  # type: ignore[override]
         """Is the kernel process still running?"""
         if self.has_kernel:
             # Go ahead and issue a request to get the kernel
@@ -733,7 +733,7 @@ class GatewayKernelClient(AsyncKernelClient):
     # Channel management methods
     # --------------------------------------------------------------------------
 
-    async def start_channels(self, shell=True, iopub=True, stdin=True, hb=True, control=True):
+    async def start_channels(self, shell=True, iopub=True, stdin=True, hb=True, control=True):  # type: ignore[override]
         """Starts the channels for this kernel.
 
         For this class, we establish a websocket connection to the destination
