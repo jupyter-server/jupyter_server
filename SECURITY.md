@@ -7,7 +7,7 @@ privately instead:
 
 1. Open a [GitHub Security Advisory](https://github.com/jupyter-server/jupyter_server/security/advisories/new)
    for this repository. This is the preferred way.
-2. If you cannot open an advisory, or you are not sure where to report the
+1. If you cannot open an advisory, or you are not sure where to report the
    issue, send an email to [security@jupyter.org](mailto:security@jupyter.org).
 
 Please do not use the public issue tracker or the public discussion forum to
