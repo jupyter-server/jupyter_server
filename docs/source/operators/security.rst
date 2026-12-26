@@ -7,6 +7,23 @@ Since access to the Jupyter Server means access to running arbitrary code,
 it is important to restrict access to the server.
 For this reason, Jupyter Server uses a token-based authentication that is **on by default**.
 
+.. _reporting-security-issues:
+
+Reporting security issues
+-------------------------
+
+Do not report security vulnerabilities in public GitHub issues.
+Report them privately instead:
+
+- Open a `GitHub Security Advisory <https://github.com/jupyter-server/jupyter_server/security/advisories/new>`_
+  for this repository. This is the preferred way.
+- Send an email to `security@jupyter.org <mailto:security@jupyter.org>`_ if you cannot
+  open an advisory, or you are not sure where to report the issue.
+
+Jupyter does not run a bug bounty program and does not reward vulnerability discovery.
+See the `Jupyter security policy <https://jupyter.org/security>`_ for the full
+policy and guidelines for good reports.
+
 .. note::
 
     If you enable a password for your server,
