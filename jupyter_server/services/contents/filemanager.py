@@ -69,6 +69,21 @@ def _get_created_timestamp(info: os.stat_result) -> float:
     return info.st_ctime
 
 
+def _is_hidden_path(os_path, root_dir):
+    """Like ``jupyter_core.paths.is_hidden``, but a recursive symlink
+    (which raises ``OSError`` with ``ELOOP`` when stat-ed) counts as
+    hidden, matching directory listings, which skip such links.
+    Without this, requesting the link itself raises the raw ``OSError``
+    and surfaces as a 500 error instead of a 404.
+    """
+    try:
+        return is_hidden(os_path, root_dir)
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            return True
+        raise
+
+
 class FileContentsManager(FileManagerMixin, ContentsManager):
     """A file contents manager."""
 
@@ -168,7 +183,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
         """
         path = path.strip("/")
         os_path = self._get_os_path(path=path)
-        return is_hidden(os_path, self.root_dir)
+        return _is_hidden_path(os_path, self.root_dir)
 
     def is_writable(self, path):
         """Does the API style path correspond to a writable directory or file?
@@ -283,7 +298,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
 
         four_o_four = "file or directory does not exist: %r" % path
 
-        if not self.allow_hidden and is_hidden(os_path, self.root_dir):
+        if not self.allow_hidden and _is_hidden_path(os_path, self.root_dir):
             self.log.info("Refusing to serve hidden file or directory %r, via 404 Error", os_path)
             raise web.HTTPError(404, four_o_four)
 
@@ -338,7 +353,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
 
         if not os.path.isdir(os_path):
             raise web.HTTPError(404, four_o_four)
-        elif not self.allow_hidden and is_hidden(os_path, self.root_dir):
+        elif not self.allow_hidden and _is_hidden_path(os_path, self.root_dir):
             self.log.info("Refusing to serve hidden directory %r, via 404 Error", os_path)
             raise web.HTTPError(404, four_o_four)
 
@@ -492,7 +507,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
         if not self.exists(path):
             raise web.HTTPError(404, four_o_four)
 
-        if not self.allow_hidden and is_hidden(os_path, self.root_dir):
+        if not self.allow_hidden and _is_hidden_path(os_path, self.root_dir):
             self.log.info("Refusing to serve hidden file or directory %r, via 404 Error", os_path)
             raise web.HTTPError(404, four_o_four)
 
@@ -517,7 +532,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
 
     def _save_directory(self, os_path, model, path=""):
         """create a directory"""
-        if not self.allow_hidden and is_hidden(os_path, self.root_dir):
+        if not self.allow_hidden and _is_hidden_path(os_path, self.root_dir):
             raise web.HTTPError(400, "Cannot create directory %r" % os_path)
         if not os.path.exists(os_path):
             with self.perm_to_403():
@@ -539,7 +554,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
             raise web.HTTPError(400, "No file content provided")
         os_path = self._get_os_path(path)
 
-        if not self.allow_hidden and is_hidden(os_path, self.root_dir):
+        if not self.allow_hidden and _is_hidden_path(os_path, self.root_dir):
             raise web.HTTPError(400, f"Cannot create file or directory {os_path!r}")
 
         self.log.debug("Saving %s", os_path)
@@ -585,7 +600,7 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
         os_path = self._get_os_path(path)
         rm = os.unlink
 
-        if not self.allow_hidden and is_hidden(os_path, self.root_dir):
+        if not self.allow_hidden and _is_hidden_path(os_path, self.root_dir):
             raise web.HTTPError(400, f"Cannot delete file or directory {os_path!r}")
 
         four_o_four = "file or directory does not exist: %r" % path
@@ -640,7 +655,8 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
         old_os_path = self._get_os_path(old_path)
 
         if not self.allow_hidden and (
-            is_hidden(old_os_path, self.root_dir) or is_hidden(new_os_path, self.root_dir)
+            _is_hidden_path(old_os_path, self.root_dir)
+            or _is_hidden_path(new_os_path, self.root_dir)
         ):
             raise web.HTTPError(400, f"Cannot rename file or directory {old_os_path!r}")
 
@@ -814,7 +830,7 @@ class AsyncFileContentsManager(  # type: ignore[misc]
 
         if not os.path.isdir(os_path):
             raise web.HTTPError(404, four_o_four)
-        elif not self.allow_hidden and is_hidden(os_path, self.root_dir):
+        elif not self.allow_hidden and _is_hidden_path(os_path, self.root_dir):
             self.log.info("Refusing to serve hidden directory %r, via 404 Error", os_path)
             raise web.HTTPError(404, four_o_four)
 
@@ -987,7 +1003,7 @@ class AsyncFileContentsManager(  # type: ignore[misc]
 
     async def _save_directory(self, os_path, model, path=""):
         """create a directory"""
-        if not self.allow_hidden and is_hidden(os_path, self.root_dir):
+        if not self.allow_hidden and _is_hidden_path(os_path, self.root_dir):
             raise web.HTTPError(400, "Cannot create hidden directory %r" % os_path)
         if not os.path.exists(os_path):
             with self.perm_to_403():
@@ -1052,7 +1068,7 @@ class AsyncFileContentsManager(  # type: ignore[misc]
         os_path = self._get_os_path(path)
         rm = os.unlink
 
-        if not self.allow_hidden and is_hidden(os_path, self.root_dir):
+        if not self.allow_hidden and _is_hidden_path(os_path, self.root_dir):
             raise web.HTTPError(400, f"Cannot delete file or directory {os_path!r}")
 
         if not os.path.exists(os_path):
@@ -1111,7 +1127,8 @@ class AsyncFileContentsManager(  # type: ignore[misc]
         old_os_path = self._get_os_path(old_path)
 
         if not self.allow_hidden and (
-            is_hidden(old_os_path, self.root_dir) or is_hidden(new_os_path, self.root_dir)
+            _is_hidden_path(old_os_path, self.root_dir)
+            or _is_hidden_path(new_os_path, self.root_dir)
         ):
             raise web.HTTPError(400, f"Cannot rename file or directory {old_os_path!r}")
 
@@ -1146,7 +1163,7 @@ class AsyncFileContentsManager(  # type: ignore[misc]
         """Is path a hidden directory or file"""
         path = path.strip("/")
         os_path = self._get_os_path(path=path)
-        return is_hidden(os_path, self.root_dir)
+        return _is_hidden_path(os_path, self.root_dir)
 
     async def get_kernel_path(self, path, model=None):
         """Return the initial API path of a kernel associated with a given notebook"""

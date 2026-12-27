@@ -259,6 +259,14 @@ async def test_recursive_symlink(jp_file_contents_manager_class, tmp_path):
     # recursive symlinks should not be shown in the contents manager
     assert "recursive" not in contents
 
+    # requesting the recursive symlink itself should be a 404,
+    # not an unhandled OSError (ELOOP) surfacing as a 500
+    recursive_path = "{}/{}".format(path, "recursive")
+    assert await ensure_async(cm.is_hidden(recursive_path))
+    with pytest.raises(HTTPError) as excinfo:
+        await ensure_async(cm.get(recursive_path, content=False))
+    assert excinfo.value.status_code == 404
+
 
 async def test_good_symlink(jp_file_contents_manager_class, tmp_path):
     td = str(tmp_path)
