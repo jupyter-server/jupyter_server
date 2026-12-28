@@ -572,3 +572,30 @@ async def test_connection(jp_fetch, jp_ws_fetch, jp_http_port, jp_auth_header):
     r = await jp_fetch("api", "kernels", kid, method="GET")
     model = json.loads(r.body.decode())
     assert model["connections"] == 0
+
+
+@pytest.mark.timeout(TEST_TIMEOUT)
+async def test_interrupt_pending_kernel(
+    jp_fetch, jp_serverapp, pending_kernel_is_ready, monkeypatch
+):
+    r = await jp_fetch(
+        "api", "kernels", method="POST", body=json.dumps({"name": NATIVE_KERNEL_NAME})
+    )
+    kernel_id = json.loads(r.body.decode())["id"]
+    await pending_kernel_is_ready(kernel_id)
+
+    kernel = jp_serverapp.kernel_manager.get_kernel(kernel_id)
+    pending_future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    monkeypatch.setattr(kernel, "_ready", pending_future)
+
+    with pytest.raises(HTTPClientError) as e:
+        await jp_fetch(
+            "api",
+            "kernels",
+            kernel_id,
+            "interrupt",
+            method="POST",
+            body=json.dumps({}),
+        )
+    assert expected_http_error(e, 409, "Kernel is in a pending state. Cannot interrupt.")
+    pending_future.set_result(None)

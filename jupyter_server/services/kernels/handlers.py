@@ -96,7 +96,12 @@ class KernelActionHandler(KernelsAPIHandler):
         """Interrupt or restart a kernel."""
         km = self.kernel_manager
         if action == "interrupt":
-            await ensure_async(km.interrupt_kernel(kernel_id))  # type:ignore[func-returns-value]
+            try:
+                await ensure_async(km.interrupt_kernel(kernel_id))  # type:ignore[func-returns-value]
+            except RuntimeError as e:
+                if "pending state" in str(e).lower():
+                    raise web.HTTPError(409, str(e)) from e
+                raise
             self.set_status(204)
         elif action == "restart":
             try:
