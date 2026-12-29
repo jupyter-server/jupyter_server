@@ -208,6 +208,15 @@ class MappingKernelManager(MultiKernelManager):
         self.log.warning("Kernel %s died, removing from map.", kernel_id)
         self.remove_kernel(kernel_id)
 
+    def _handle_kernel_restarted(self, kernel_id):
+        """Notice that a kernel is being auto-restarted."""
+        if kernel_id not in self._kernels:
+            return
+        kernel = self._kernels[kernel_id]
+        self.log.warning("Kernel %s restarted, resetting execution state to starting.", kernel_id)
+        kernel.execution_state = "starting"
+        kernel.last_activity = utcnow()
+
     def cwd_for_path(self, path, **kwargs):
         """Turn API path into absolute OS path."""
         os_path = to_os_path(path, self.root_dir)
@@ -315,7 +324,12 @@ class MappingKernelManager(MultiKernelManager):
 
         self._kernel_ports[kernel_id] = km.ports
         self.start_watching_activity(kernel_id)
-        # register callback for failed auto-restart
+        # register callbacks for auto-restart
+        self.add_restart_callback(
+            kernel_id,
+            lambda: self._handle_kernel_restarted(kernel_id),
+            "restart",
+        )
         self.add_restart_callback(
             kernel_id,
             lambda: self._handle_kernel_died(kernel_id),
@@ -476,6 +490,8 @@ class MappingKernelManager(MultiKernelManager):
         self._check_kernel_id(kernel_id)
         await self.pinned_superclass._async_restart_kernel(self, kernel_id, now=now)
         kernel = self.get_kernel(kernel_id)
+        kernel.execution_state = "starting"  # type:ignore[attr-defined]
+        kernel.last_activity = utcnow()  # type:ignore[attr-defined]
         # return a Future that will resolve when the kernel has successfully restarted
         channel = kernel.connect_shell()
         future: Future[Any] = Future()
@@ -515,7 +531,6 @@ class MappingKernelManager(MultiKernelManager):
         # Re-establish activity watching if ports have changed...
         if self._get_changed_ports(kernel_id) is not None:
             self.stop_watching_activity(kernel_id)
-            self.execution_state = "starting"
             self.start_watching_activity(kernel_id)
         return future
 
