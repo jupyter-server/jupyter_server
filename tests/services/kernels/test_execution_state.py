@@ -154,3 +154,87 @@ async def poll_for_parent_message_status(kid, parent_message_id, target_status, 
         execution_state = resp_json.get("content", {}).get("execution_state", "")
         if execution_state == target_status:
             return
+
+
+async def test_execution_state_reset_on_kernel_autorestart(jp_serverapp):
+    km = jp_serverapp.kernel_manager
+    kid = await km.start_kernel()
+    try:
+        kernel = km.get_kernel(kid)
+        kernel.execution_state = "busy"
+        old_activity = kernel.last_activity - datetime.timedelta(seconds=60)
+        kernel.last_activity = old_activity
+
+        assert kernel._restarter is not None
+        kernel._restarter._fire_callbacks("restart")
+
+        assert kernel.execution_state == "starting"
+        assert km.kernel_model(kid)["execution_state"] == "starting"
+        assert kernel.last_activity > old_activity
+
+        # Verify the restarted kernel is no longer blocked from idle culling
+        km.cull_idle_timeout = 1
+        km.cull_busy = False
+        kernel.last_activity = kernel.last_activity - datetime.timedelta(seconds=60)
+        await km.cull_kernel_if_idle(kid)
+        assert kid not in km
+    finally:
+        if kid in km:
+            await km.shutdown_kernel(kid, now=True)
+
+
+async def test_execution_state_reset_on_restart_while_busy(jp_serverapp):
+    km = jp_serverapp.kernel_manager
+    kid = await km.start_kernel()
+    client = None
+    try:
+        kernel = km.get_kernel(kid)
+        kernel.execution_state = "busy"
+        old_activity = kernel.last_activity - datetime.timedelta(seconds=60)
+        kernel.last_activity = old_activity
+
+        restart_future = await km.restart_kernel(kid)
+        assert not hasattr(km, "execution_state")
+        assert kernel.last_activity > old_activity
+        await restart_future
+        assert kernel.execution_state in ("starting", "idle")
+
+        # Send a kernel_info_request once the restarted kernel is ready so IOPub
+        # delivers a status message even if the initial restart status raced with
+        # ZMQ SUB reconnection.
+        if kernel.execution_state != "idle":
+            client = kernel.client()
+            client.start_channels()
+            for _ in range(20):
+                client.kernel_info()
+                await asyncio.sleep(0.1)
+                if kernel.execution_state == "idle":
+                    break
+        assert kernel.execution_state == "idle"
+    finally:
+        if client is not None:
+            client.stop_channels()
+        await km.shutdown_kernel(kid, now=True)
+
+
+async def test_execution_state_reset_on_restart_with_changed_ports(jp_serverapp):
+    km = jp_serverapp.kernel_manager
+    kid = await km.start_kernel()
+    try:
+        kernel = km.get_kernel(kid)
+        kernel.execution_state = "busy"
+
+        # Simulate changed ports to exercise the activity-watcher re-establishment branch
+        km._kernel_ports[kid] = [0]
+        await km.restart_kernel(kid)
+
+        assert not hasattr(km, "execution_state")
+        assert kernel.execution_state in ("starting", "idle")
+    finally:
+        await km.shutdown_kernel(kid, now=True)
+
+
+async def test_handle_kernel_restarted_missing_kernel(jp_serverapp):
+    km = jp_serverapp.kernel_manager
+    km._handle_kernel_restarted("nonexistent-kernel-id")
+    assert "nonexistent-kernel-id" not in km._kernels
