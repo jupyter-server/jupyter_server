@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import re
 from collections import defaultdict
+from functools import lru_cache
 from os.path import dirname
 from os.path import join as pjoin
 from typing import Any
@@ -25,7 +27,7 @@ _accept_lang_re = re.compile(
     r"""
 (?P<lang>[a-zA-Z]{1,8}(-[a-zA-Z]{1,8})?)
 (\s*;\s*q\s*=\s*
-  (?P<qvalue>[01](.\d+)?)
+  (?P<qvalue>[01](\.\d+)?)\s*$
 )?""",
     re.VERBOSE,
 )
@@ -70,8 +72,33 @@ def load(language, domain="nbjs"):
     return data["locale_data"][domain]
 
 
+@lru_cache(maxsize=1)
+def _installed_languages() -> frozenset[str]:
+    """The language codes that ship in ``I18N_DIR``.
+
+    A language is a directory holding an ``LC_MESSAGES`` directory, the layout
+    ``load`` reads from.
+    """
+    try:
+        with os.scandir(I18N_DIR) as entries:
+            return frozenset(
+                entry.name
+                for entry in entries
+                if entry.is_dir() and os.path.isdir(pjoin(entry.path, "LC_MESSAGES"))
+            )
+    except OSError:
+        return frozenset()
+
+
 def cached_load(language, domain="nbjs"):
-    """Load translations for one language, using in-memory cache if available"""
+    """Load translations for one language, using in-memory cache if available
+
+    A language that is not installed resolves to an empty catalog without
+    building a path from it or giving it a cache entry.
+    """
+    if language not in _installed_languages():
+        return {}
+
     domain_cache = TRANSLATIONS_CACHE[domain]
     try:
         return domain_cache[language]
