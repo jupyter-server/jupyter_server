@@ -448,6 +448,22 @@ async def test_404(jp_file_contents_manager_class, tmp_path):
         assert excinfo.value.status_code == 404
 
 
+async def test_save_under_missing_parent(jp_file_contents_manager_class, tmp_path):
+    cm = jp_file_contents_manager_class(root_dir=str(tmp_path))
+
+    # Saving a file under a directory that does not exist is a client error, not a
+    # server error: the read path already reports 404 for the same missing directory.
+    with pytest.raises(HTTPError) as excinfo:
+        await ensure_async(
+            cm.save({"type": "file", "format": "text", "content": "x"}, "missing/f.txt")
+        )
+    assert excinfo.value.status_code == 404
+
+    with pytest.raises(HTTPError) as excinfo:
+        await ensure_async(cm.save({"type": "directory"}, "missing/nested"))
+    assert excinfo.value.status_code == 404
+
+
 async def test_escape_root(jp_file_contents_manager_class, tmp_path):
     td = str(tmp_path)
     cm = jp_file_contents_manager_class(root_dir=td)
