@@ -562,6 +562,8 @@ class FileContentsManager(FileManagerMixin, ContentsManager):
                 raise web.HTTPError(400, "Unhandled contents type: %s" % model["type"])
         except web.HTTPError:
             raise
+        except FileNotFoundError as e:
+            raise web.HTTPError(404, f"File or directory does not exist: {path}") from e
         except Exception as e:
             self.log.error("Error while saving file: %s %s", path, e, exc_info=True)
             raise web.HTTPError(500, f"Unexpected error while saving file: {path} {e}") from e
@@ -1029,6 +1031,8 @@ class AsyncFileContentsManager(  # type: ignore[misc]
                 raise web.HTTPError(400, "Unhandled contents type: %s" % model["type"])
         except web.HTTPError:
             raise
+        except FileNotFoundError as e:
+            raise web.HTTPError(404, f"File or directory does not exist: {path}") from e
         except Exception as e:
             self.log.error("Error while saving file: %s %s", path, e, exc_info=True)
             raise web.HTTPError(500, f"Unexpected error while saving file: {path} {e}") from e
